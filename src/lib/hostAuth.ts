@@ -86,20 +86,152 @@ export interface OwnerRoomsDashboard {
   serverTime: number;
 }
 
+export type PlatformDefaultBotDifficulty = 'chill' | 'spicy';
+export type PlatformDefaultRoomMode = 'pocket' | 'tv' | null;
+
+export interface PlatformDefaults {
+  botDifficulty: PlatformDefaultBotDifficulty;
+  roomMode: PlatformDefaultRoomMode;
+  mutatorsAllowed: boolean;
+  frenzyAllowed: boolean;
+}
+
+export interface PlatformConfig {
+  disabledGameIds: GameId[];
+  featuredGameIds: GameId[];
+  defaults: PlatformDefaults;
+}
+
+export type OwnerAuditKind =
+  | 'pin-changed'
+  | 'pin-verify-failed'
+  | 'platform-locked'
+  | 'platform-unlocked'
+  | 'pass-minted'
+  | 'pass-revoked'
+  | 'room-closed'
+  | 'game-library-changed'
+  | 'defaults-changed'
+  | 'force-end-match'
+  | 'host-transferred';
+
+export interface OwnerAuditEntry {
+  id: string;
+  timestamp: number;
+  kind: OwnerAuditKind;
+  detailEn: string;
+  detailZh: string;
+}
+
+export interface OwnerAuditResponse {
+  entries: OwnerAuditEntry[];
+  failedAttempts24h: number;
+}
+
 // Held strictly in JS/React memory (never written to localStorage/sessionStorage).
 // Separated so opening Owner Settings does not leave a device bypassing a locked platform.
 let currentRoomSession: HostAuthSession | null = null;
 let currentOwnerAdminSession: HostAuthSession | null = null;
 let currentPublicAccessOpen = false;
 let currentLastLockedAt = 0;
+let currentPlatformConfig: PlatformConfig = {
+  disabledGameIds: [],
+  featuredGameIds: [],
+  defaults: {
+    botDifficulty: 'chill',
+    roomMode: null,
+    mutatorsAllowed: true,
+    frenzyAllowed: true,
+  },
+};
+let platformConfigLoaded = false;
 const listeners = new Set<() => void>();
+const platformConfigListeners = new Set<() => void>();
 
 let statusSubscribersCount = 0;
 let statusPollIntervalId: number | null = null;
 let inFlightStatusPromise: Promise<HostAuthStatus> | null = null;
+let inFlightPlatformConfigPromise: Promise<PlatformConfig> | null = null;
 
 function notifyListeners() {
   for (const fn of listeners) fn();
+}
+
+function notifyPlatformConfigListeners() {
+  for (const fn of platformConfigListeners) fn();
+}
+
+export function getPlatformConfig(): PlatformConfig {
+  return currentPlatformConfig;
+}
+
+export function setPlatformConfigLocally(next: PlatformConfig): void {
+  const normalized: PlatformConfig = {
+    disabledGameIds: Array.isArray(next.disabledGameIds) ? [...next.disabledGameIds] : [],
+    featuredGameIds: Array.isArray(next.featuredGameIds) ? [...next.featuredGameIds] : [],
+    defaults: {
+      botDifficulty: next.defaults?.botDifficulty === 'spicy' ? 'spicy' : 'chill',
+      roomMode:
+        next.defaults?.roomMode === 'pocket' || next.defaults?.roomMode === 'tv'
+          ? next.defaults.roomMode
+          : null,
+      mutatorsAllowed:
+        typeof next.defaults?.mutatorsAllowed === 'boolean' ? next.defaults.mutatorsAllowed : true,
+      frenzyAllowed:
+        typeof next.defaults?.frenzyAllowed === 'boolean' ? next.defaults.frenzyAllowed : true,
+    },
+  };
+  platformConfigLoaded = true;
+  currentPlatformConfig = normalized;
+  notifyPlatformConfigListeners();
+}
+
+export async function fetchPlatformConfig(): Promise<PlatformConfig> {
+  if (inFlightPlatformConfigPromise) {
+    return inFlightPlatformConfigPromise;
+  }
+  inFlightPlatformConfigPromise = (async () => {
+    const res = await fetch('/api/host-auth/platform-config', { cache: 'no-store' });
+    if (!res.ok) {
+      throw new HostAuthApiError('Failed to load platform config', res.status);
+    }
+    const data = await parseJsonSafe<PlatformConfig>(res);
+    const config: PlatformConfig = {
+      disabledGameIds: Array.isArray(data.disabledGameIds) ? data.disabledGameIds : [],
+      featuredGameIds: Array.isArray(data.featuredGameIds) ? data.featuredGameIds : [],
+      defaults: {
+        botDifficulty: data.defaults?.botDifficulty === 'spicy' ? 'spicy' : 'chill',
+        roomMode:
+          data.defaults?.roomMode === 'pocket' || data.defaults?.roomMode === 'tv'
+            ? data.defaults.roomMode
+            : null,
+        mutatorsAllowed:
+          typeof data.defaults?.mutatorsAllowed === 'boolean' ? data.defaults.mutatorsAllowed : true,
+        frenzyAllowed:
+          typeof data.defaults?.frenzyAllowed === 'boolean' ? data.defaults.frenzyAllowed : true,
+      },
+    };
+    setPlatformConfigLocally(config);
+    return config;
+  })().finally(() => {
+    inFlightPlatformConfigPromise = null;
+  });
+  return inFlightPlatformConfigPromise;
+}
+
+export function usePlatformConfig(): PlatformConfig {
+  const [config, setConfig] = useState<PlatformConfig>(() => getPlatformConfig());
+  useEffect(() => {
+    const sync = () => setConfig(getPlatformConfig());
+    platformConfigListeners.add(sync);
+    if (!platformConfigLoaded) {
+      void fetchPlatformConfig().catch(() => {});
+    }
+    return () => {
+      platformConfigListeners.delete(sync);
+    };
+  }, []);
+  return config;
 }
 
 export function getPublicAccessOpen(): boolean {
@@ -283,6 +415,7 @@ export function useOwnerAdminSession(): HostAuthSession | null {
 function handleGlobalWindowFocusOrVisibility() {
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
   void fetchHostAuthStatus().catch(() => {});
+  void fetchPlatformConfig().catch(() => {});
 }
 
 function startGlobalStatusPolling() {
@@ -544,4 +677,142 @@ export async function closeActiveRoomByOwner(code: string): Promise<void> {
     const data = await parseJsonSafe<{ error?: string }>(res);
     handleOwnerAuthFailure(res, 'Failed to close room', data.error);
   }
+}
+
+export async function forceEndMatchByOwner(
+  code: string
+): Promise<{ ok: true; code: string; nextStatus: 'RESULTS' | 'LOBBY'; gameName: string }> {
+  const token = getOwnerAdminToken();
+  if (!token) throw new HostAuthApiError('Master session required', 401);
+  const res = await fetch(
+    `/api/owner/rooms/${encodeURIComponent(code.trim().toUpperCase())}/force-end`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }
+  );
+  const data = await parseJsonSafe<{
+    ok?: boolean;
+    code?: string;
+    nextStatus?: 'RESULTS' | 'LOBBY';
+    gameName?: string;
+    error?: string;
+  }>(res);
+  if (!res.ok || !data.nextStatus) {
+    handleOwnerAuthFailure(res, 'Failed to force-end match', data.error);
+  }
+  return {
+    ok: true,
+    code: data.code ?? code.trim().toUpperCase(),
+    nextStatus: data.nextStatus,
+    gameName: data.gameName ?? '',
+  };
+}
+
+export async function transferRoomHostByOwner(
+  code: string,
+  playerId: string
+): Promise<{ ok: true; code: string; toPlayerId: string; toPlayerName: string }> {
+  const token = getOwnerAdminToken();
+  if (!token) throw new HostAuthApiError('Master session required', 401);
+  const res = await fetch(
+    `/api/owner/rooms/${encodeURIComponent(code.trim().toUpperCase())}/transfer-host`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ playerId }),
+    }
+  );
+  const data = await parseJsonSafe<{
+    ok?: boolean;
+    code?: string;
+    toPlayerId?: string;
+    toPlayerName?: string;
+    error?: string;
+  }>(res);
+  if (!res.ok || !data.toPlayerId) {
+    handleOwnerAuthFailure(res, 'Failed to transfer host', data.error);
+  }
+  return {
+    ok: true,
+    code: data.code ?? code.trim().toUpperCase(),
+    toPlayerId: data.toPlayerId,
+    toPlayerName: data.toPlayerName ?? '',
+  };
+}
+
+export async function updateOwnerGameLibrary(payload: {
+  disabledGameIds?: GameId[];
+  featuredGameIds?: GameId[];
+}): Promise<PlatformConfig> {
+  const token = getOwnerAdminToken();
+  if (!token) throw new HostAuthApiError('Master session required', 401);
+  const res = await fetch('/api/host-auth/games', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonSafe<PlatformConfig & { error?: string }>(res);
+  if (!res.ok || !Array.isArray(data.disabledGameIds) || !Array.isArray(data.featuredGameIds)) {
+    handleOwnerAuthFailure(res, 'Failed to update game library', data.error);
+  }
+  const config: PlatformConfig = {
+    disabledGameIds: data.disabledGameIds,
+    featuredGameIds: data.featuredGameIds,
+    defaults: data.defaults ?? getPlatformConfig().defaults,
+  };
+  setPlatformConfigLocally(config);
+  return config;
+}
+
+export async function updateOwnerPlatformDefaults(
+  defaults: Partial<PlatformDefaults>
+): Promise<PlatformConfig> {
+  const token = getOwnerAdminToken();
+  if (!token) throw new HostAuthApiError('Master session required', 401);
+  const res = await fetch('/api/host-auth/defaults', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(defaults),
+  });
+  const data = await parseJsonSafe<{
+    ok?: boolean;
+    defaults?: PlatformDefaults;
+    config?: PlatformConfig;
+    error?: string;
+  }>(res);
+  if (!res.ok || !data.config) {
+    handleOwnerAuthFailure(res, 'Failed to update platform defaults', data.error);
+  }
+  setPlatformConfigLocally(data.config);
+  return data.config;
+}
+
+export async function fetchOwnerAuditLog(): Promise<OwnerAuditResponse> {
+  const token = getOwnerAdminToken();
+  if (!token) throw new HostAuthApiError('Master session required', 401);
+  const res = await fetch('/api/host-auth/audit', {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store',
+  });
+  const data = await parseJsonSafe<Partial<OwnerAuditResponse> & { error?: string }>(res);
+  if (!res.ok || !Array.isArray(data.entries)) {
+    handleOwnerAuthFailure(res, 'Failed to load activity log', data.error);
+  }
+  return {
+    entries: data.entries,
+    failedAttempts24h:
+      typeof data.failedAttempts24h === 'number' && Number.isFinite(data.failedAttempts24h)
+        ? data.failedAttempts24h
+        : 0,
+  };
 }

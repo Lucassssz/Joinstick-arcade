@@ -2593,7 +2593,8 @@ export type HostTransferReason =
   | 'player-left'
   | 'kicked'
   | 'manual'
-  | 'real-phone-priority';
+  | 'real-phone-priority'
+  | 'owner';
 
 export interface HostTransferNotice {
   seq: number;
@@ -2616,6 +2617,8 @@ export interface RoomSnapshot {
   gameSettingValue: number;
   countdownValue: number;
   botDifficulty: BotDifficulty;
+  mutatorsAllowed?: boolean;
+  frenzyAllowed?: boolean;
   teamMode: TeamMode;
   teamRankings: TeamStanding[];
   hostPlayerId: string | null;

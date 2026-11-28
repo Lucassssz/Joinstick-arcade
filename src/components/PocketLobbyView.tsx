@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  applyGameLibraryConfig,
   filterGamesByPlayerMode,
   getGameGenre,
   getGameMeta,
@@ -54,6 +55,7 @@ import { copyRoomInvite, shareRoomInvite } from '../lib/shareInvite';
 import { GameThumbnail } from './GameThumbnail';
 import { PlayerAvatar } from './PlayerAvatar';
 import { RuleChatbotDrawer } from './RuleChatbotDrawer';
+import { usePlatformConfig } from '../lib/hostAuth';
 
 const DIFFICULTY_CYCLE: BotDifficulty[] = ['chill', 'arcade', 'spicy'];
 
@@ -160,8 +162,22 @@ export function PocketLobbyView({
   const hostPlayer = room.players.find((p) => p.id === room.hostPlayerId);
   const diffInfo = getLocalizedDifficulty(room.botDifficulty, lang);
 
+  const platformConfig = usePlatformConfig();
+  const disabledGameIdSet = useMemo(
+    () => new Set<GameId>(platformConfig.disabledGameIds),
+    [platformConfig.disabledGameIds]
+  );
+  const featuredGameIdSet = useMemo(
+    () => new Set<GameId>(platformConfig.featuredGameIds),
+    [platformConfig.featuredGameIds]
+  );
+
   const visibleGames = useMemo(() => {
-    const base = filterGamesByPlayerMode(room.lobbyFilter);
+    const base = applyGameLibraryConfig(
+      filterGamesByPlayerMode(room.lobbyFilter),
+      disabledGameIdSet,
+      platformConfig.featuredGameIds
+    );
     const q = searchQuery.trim().toLowerCase();
     const localized = base.map((raw) => ({ raw, loc: getLocalizedGameMeta(raw, lang) }));
     if (!q) return localized.map((x) => x.loc);
@@ -173,7 +189,13 @@ export function PocketLobbyView({
           .includes(q)
       )
       .map((x) => x.loc);
-  }, [room.lobbyFilter, searchQuery, lang]);
+  }, [
+    room.lobbyFilter,
+    searchQuery,
+    lang,
+    disabledGameIdSet,
+    platformConfig.featuredGameIds,
+  ]);
 
   useEffect(() => {
     if (!qrOpen) return;
@@ -234,7 +256,8 @@ export function PocketLobbyView({
   };
 
   const handlePickRandomGame = () => {
-    const pool = visibleGames.length > 0 ? visibleGames : [selectedMeta];
+    if (visibleGames.length === 0) return;
+    const pool = visibleGames;
     const candidates =
       pool.length > 1 ? pool.filter((g) => g.id !== room.selectedGameId) : pool;
     const chosen = candidates[Math.floor(Math.random() * candidates.length)];
@@ -751,13 +774,24 @@ export function PocketLobbyView({
 
                 <button
                   type="button"
+                  disabled={room.mutatorsAllowed === false}
                   onClick={onSpinMutator}
-                  title={t('Spin Chaos Rule', '随机混沌规则')}
-                  className="h-7 px-2 rounded-lg bg-[#161B24] border border-[#283142] hover:border-[#FFB800] text-[11px] font-bold text-white inline-flex items-center gap-1 cursor-pointer"
+                  title={
+                    room.mutatorsAllowed === false
+                      ? t('Chaos Mutators disabled for this room', '本房间已禁用混沌规则')
+                      : t('Spin Chaos Rule', '随机混沌规则')
+                  }
+                  className={`h-7 px-2 rounded-lg bg-[#161B24] border border-[#283142] text-[11px] font-bold text-white inline-flex items-center gap-1 ${
+                    room.mutatorsAllowed === false
+                      ? 'opacity-45 cursor-not-allowed'
+                      : 'hover:border-[#FFB800] cursor-pointer'
+                  }`}
                 >
                   <Dices className="w-3.5 h-3.5" style={{ color: activeMutatorSpec.accentHex }} />
                   <span className="truncate max-w-[68px] hidden sm:inline">
-                    {room.activeMutator === 'normal'
+                    {room.mutatorsAllowed === false
+                      ? t('No Chaos', '已禁用')
+                      : room.activeMutator === 'normal'
                       ? t('Chaos', '混沌')
                       : lang === 'zh'
                       ? activeMutatorSpec.shortTagZh
@@ -834,6 +868,12 @@ export function PocketLobbyView({
                             {g.playerModeLabel}
                           </span>
                         </div>
+
+                        {featuredGameIdSet.has(g.id) && (
+                          <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-[#FFB800] text-[#14120B] font-mono text-[9px] font-black uppercase shadow pointer-events-none">
+                            ★ {t('Featured', '精选')}
+                          </span>
+                        )}
 
                         {selected && (
                           <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-[#00C2FF] text-[#0B1219] font-mono text-[9px] font-black uppercase shadow">

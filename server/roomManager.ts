@@ -43,6 +43,7 @@ import {
   type TeamStanding,
 } from '../src/shared/party.ts';
 import {
+  applyGameLibraryConfig,
   BOARD_GAME_IDS,
   CARD_GAME_IDS,
   filterGamesByPlayerMode,
@@ -234,6 +235,8 @@ interface RoomRecord {
   hostTransfer: HostTransferNotice | null;
   hostTransferSeq: number;
   botDifficulty: BotDifficulty;
+  mutatorsAllowed: boolean;
+  frenzyAllowed: boolean;
   teamMode: TeamMode;
   teamRankings: TeamStanding[];
   status: RoomStatus;
@@ -385,6 +388,119 @@ export class RoomManager {
     if (!room) return false;
     this.closeRoom(room, 'This room was closed by the platform owner.');
     return true;
+  }
+
+  public forceEndMatchByOwner(
+    code: string
+  ):
+    | { ok: true; code: string; nextStatus: 'RESULTS' | 'LOBBY'; gameName: string }
+    | { ok: false; status: number; error: string } {
+    const normalized = code.trim().toUpperCase();
+    const room = this.rooms.get(normalized);
+    if (!room) {
+      return { ok: false, status: 404, error: 'Active room not found.' };
+    }
+    const gameName = getGameMeta(room.selectedGameId).name;
+    if (room.status === 'PLAYING' || room.status === 'PAUSED') {
+      this.finalizeMatchToResults(room, undefined, true);
+      return { ok: true, code: room.code, nextStatus: 'RESULTS', gameName };
+    }
+    if (room.status === 'BRIEFING' || room.status === 'COUNTDOWN' || room.status === 'VOTING') {
+      const prevStatus = room.status;
+      this.clearVoteTimers(room);
+      this.recordActivity(
+        room.code,
+        'match-finished',
+        `Owner ended ${prevStatus.toLowerCase()} phase (${gameName}) — returned to Lobby`,
+        `管理员结束了${prevStatus === 'VOTING' ? '投票' : prevStatus === 'BRIEFING' ? '规则介绍' : '倒计时'}阶段（${gameName}），已返回大厅`,
+        room
+      );
+      this.returnToLobby(room);
+      return { ok: true, code: room.code, nextStatus: 'LOBBY', gameName };
+    }
+    return { ok: false, status: 409, error: 'Room has no active match to end.' };
+  }
+
+  public transferHostByOwner(
+    code: string,
+    playerId: string
+  ):
+    | { ok: true; code: string; toPlayerId: string; toPlayerName: string; fromPlayerName?: string }
+    | { ok: false; status: number; error: string } {
+    const normalized = code.trim().toUpperCase();
+    const room = this.rooms.get(normalized);
+    if (!room) {
+      return { ok: false, status: 404, error: 'Active room not found.' };
+    }
+    const target = room.players.get(playerId);
+    if (!target || target.isBot || !target.connected) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Only a connected human player can be chosen as the Room Host.',
+      };
+    }
+    const { fromPlayerName } = this.assignRoomHostPlayer(room, target, 'owner');
+    return {
+      ok: true,
+      code: room.code,
+      toPlayerId: target.id,
+      toPlayerName: target.name,
+      fromPlayerName,
+    };
+  }
+
+  private getVisibleLobbyGames(mode: PlayerFilterMode) {
+    return applyGameLibraryConfig(
+      filterGamesByPlayerMode(mode),
+      hostAuth.getDisabledGameIdSet(),
+      hostAuth.getFeaturedGameIds()
+    );
+  }
+
+  private resolveDefaultGameId(preferred?: GameId): GameId {
+    if (preferred && SERVER_GAMES[preferred] && !hostAuth.isGameDisabled(preferred)) {
+      return preferred;
+    }
+    const enabled = this.getVisibleLobbyGames('all');
+    if (enabled.length > 0) {
+      return enabled[0].id;
+    }
+    return 'bumper-brawl';
+  }
+
+  private assignRoomHostPlayer(
+    room: RoomRecord,
+    target: ConnectedPlayer,
+    reason: HostTransferReason
+  ): { fromPlayerName?: string } {
+    const prevHost = room.hostPlayerId ? room.players.get(room.hostPlayerId) : null;
+    room.hostPlayerId = target.id;
+    room.hostTransferSeq += 1;
+    room.hostTransfer = {
+      seq: room.hostTransferSeq,
+      toPlayerId: target.id,
+      toPlayerName: target.name,
+      toSlotIndex: target.slotIndex,
+      fromPlayerName: prevHost?.name,
+      reason,
+    };
+    room.lastActivityAt = Date.now();
+    if (reason === 'owner') {
+      this.recordActivity(
+        room.code,
+        'lobby',
+        `Owner transferred Room Host to ${target.name}`,
+        `管理员已将房主移交给 ${target.name}`,
+        room
+      );
+    }
+    this.playHostSound(room, 'confirm');
+    if (target.ws) {
+      this.send(target.ws, { type: 'player:haptic', pattern: [45, 30, 85], reason: 'host' });
+    }
+    this.broadcastRoom(room);
+    return { fromPlayerName: prevHost?.name };
   }
 
   public dispose(): void {
@@ -724,6 +840,8 @@ export class RoomManager {
       selectedGameId: room.selectedGameId,
       gameSettingValue: room.gameSettingValue,
       botDifficulty: room.botDifficulty,
+      mutatorsAllowed: room.mutatorsAllowed,
+      frenzyAllowed: room.frenzyAllowed,
       teamMode: room.teamMode,
       teamRankings: liveTeamRankings,
       hostPlayerId: room.hostPlayerId,
@@ -1086,10 +1204,8 @@ export class RoomManager {
         this.detachSocket(ws);
         const code = this.generateRoomCode();
         const hostToken = crypto.randomUUID();
-        const gameId: GameId =
-          msg.preferredGameId && SERVER_GAMES[msg.preferredGameId]
-            ? msg.preferredGameId
-            : 'bumper-brawl';
+        const defaults = hostAuth.getPlatformDefaults();
+        const gameId: GameId = this.resolveDefaultGameId(msg.preferredGameId);
         const meta = getGameMeta(gameId);
 
         const room: RoomRecord = {
@@ -1105,7 +1221,9 @@ export class RoomManager {
           hostPlayerId: null,
           hostTransfer: null,
           hostTransferSeq: 0,
-          botDifficulty: 'arcade',
+          botDifficulty: defaults.botDifficulty,
+          mutatorsAllowed: defaults.mutatorsAllowed,
+          frenzyAllowed: defaults.frenzyAllowed,
           teamMode: 'ffa',
           teamRankings: [],
           status: 'SETUP',
@@ -1175,12 +1293,10 @@ export class RoomManager {
         this.detachSocket(ws);
         const code = this.generateRoomCode();
         const hostToken = crypto.randomUUID();
-        const gameId: GameId =
-          msg.preferredGameId && SERVER_GAMES[msg.preferredGameId]
-            ? msg.preferredGameId
-            : 'bumper-brawl';
+        const defaults = hostAuth.getPlatformDefaults();
+        const gameId: GameId = this.resolveDefaultGameId(msg.preferredGameId);
         const meta = getGameMeta(gameId);
-        const allGames = filterGamesByPlayerMode('all');
+        const allGames = this.getVisibleLobbyGames('all');
         const currentIdx = Math.max(
           0,
           allGames.findIndex((g) => g.id === gameId)
@@ -1199,7 +1315,9 @@ export class RoomManager {
           hostPlayerId: null,
           hostTransfer: null,
           hostTransferSeq: 0,
-          botDifficulty: 'arcade',
+          botDifficulty: defaults.botDifficulty,
+          mutatorsAllowed: defaults.mutatorsAllowed,
+          frenzyAllowed: defaults.frenzyAllowed,
           teamMode: 'ffa',
           teamRankings: [],
           status: 'LOBBY',
@@ -1749,23 +1867,7 @@ export class RoomManager {
           });
           return;
         }
-        const prevHost = room.hostPlayerId ? room.players.get(room.hostPlayerId) : null;
-        room.hostPlayerId = target.id;
-        room.hostTransferSeq += 1;
-        room.hostTransfer = {
-          seq: room.hostTransferSeq,
-          toPlayerId: target.id,
-          toPlayerName: target.name,
-          toSlotIndex: target.slotIndex,
-          fromPlayerName: prevHost?.name,
-          reason: 'manual',
-        };
-        room.lastActivityAt = Date.now();
-        this.playHostSound(room, 'confirm');
-        if (target.ws) {
-          this.send(target.ws, { type: 'player:haptic', pattern: [45, 30, 85], reason: 'host' });
-        }
-        this.broadcastRoom(room);
+        this.assignRoomHostPlayer(room, target, 'manual');
         return;
       }
 
@@ -1773,6 +1875,18 @@ export class RoomManager {
         const room = this.getPrivilegedRoom(ws);
         if (!room) return;
         if (!MUTATOR_BY_ID[msg.mutatorId]) return;
+        if (!room.mutatorsAllowed) {
+          room.activeMutator = 'normal';
+          if (msg.mutatorId !== 'normal') {
+            this.send(ws, {
+              type: 'error',
+              code: 'MUTATORS_DISABLED',
+              message: 'Chaos Mutators are disabled for this room.',
+            });
+          }
+          this.broadcastRoom(room);
+          return;
+        }
         room.activeMutator = isMutatorEligibleFor(msg.mutatorId, room.selectedGameId)
           ? msg.mutatorId
           : 'normal';
@@ -1785,7 +1899,7 @@ export class RoomManager {
       case 'room:spin-mutator': {
         const room = this.getPrivilegedRoom(ws);
         if (!room) return;
-        this.spinRoomMutator(room);
+        this.spinRoomMutator(room, ws);
         return;
       }
 
@@ -1802,7 +1916,11 @@ export class RoomManager {
         this.stopGameLoop(room);
         room.status = 'LOBBY';
         room.lobbyFilter = 'all';
-        const allGames = filterGamesByPlayerMode('all');
+        const allGames = this.getVisibleLobbyGames('all');
+        if (allGames.length > 0 && !allGames.some((g) => g.id === room.selectedGameId)) {
+          room.selectedGameId = allGames[0].id;
+          room.gameSettingValue = allGames[0].defaultSetting;
+        }
         const currentIdx = Math.max(
           0,
           allGames.findIndex((g) => g.id === room.selectedGameId)
@@ -1871,7 +1989,7 @@ export class RoomManager {
         if (filterIdx === -1) return;
         room.lobbyFilter = msg.filter;
         room.remoteFocus = { ...room.remoteFocus, zone: 'filter', index: filterIdx };
-        const nextGames = filterGamesByPlayerMode(room.lobbyFilter);
+        const nextGames = this.getVisibleLobbyGames(room.lobbyFilter);
         if (nextGames.length > 0 && !nextGames.some((g) => g.id === room.selectedGameId)) {
           room.selectedGameId = nextGames[0].id;
           room.gameSettingValue = nextGames[0].defaultSetting;
@@ -2028,11 +2146,26 @@ export class RoomManager {
       case 'game:select': {
         const room = this.getPrivilegedRoom(ws);
         if (!room) return;
-        if (!SERVER_GAMES[msg.gameId]) return;
+        if (!SERVER_GAMES[msg.gameId]) {
+          this.send(ws, {
+            type: 'error',
+            code: 'INVALID_GAME',
+            message: 'Invalid game selection.',
+          });
+          return;
+        }
+        if (hostAuth.isGameDisabled(msg.gameId)) {
+          this.send(ws, {
+            type: 'error',
+            code: 'GAME_DISABLED',
+            message: 'This game is currently disabled by the platform owner.',
+          });
+          return;
+        }
         room.selectedGameId = msg.gameId;
         const meta = getGameMeta(msg.gameId);
         room.gameSettingValue = msg.settingValue ?? meta.defaultSetting;
-        const visibleGames = filterGamesByPlayerMode(room.lobbyFilter);
+        const visibleGames = this.getVisibleLobbyGames(room.lobbyFilter);
         const gameIdx = visibleGames.findIndex((g) => g.id === msg.gameId);
         if (gameIdx >= 0) {
           room.remoteFocus = { ...room.remoteFocus, zone: 'games', index: gameIdx };
@@ -2098,6 +2231,14 @@ export class RoomManager {
         const room = this.getPrivilegedRoom(ws);
         if (!room) return;
         if (room.players.size === 0) return;
+        if (hostAuth.isGameDisabled(room.selectedGameId)) {
+          this.send(ws, {
+            type: 'error',
+            code: 'GAME_DISABLED',
+            message: 'This game is currently disabled by the platform owner. Please pick another game.',
+          });
+          return;
+        }
         this.startMatch(room, false);
         return;
       }
@@ -2123,7 +2264,14 @@ export class RoomManager {
         if (!room || room.status !== 'VOTING' || !room.tournament?.vote) return;
         const vote = room.tournament.vote;
         if (vote.phase !== 'voting') return;
-        if (!vote.candidates.includes(msg.gameId)) return;
+        if (!vote.candidates.includes(msg.gameId) || hostAuth.isGameDisabled(msg.gameId)) {
+          this.send(ws, {
+            type: 'error',
+            code: 'GAME_DISABLED',
+            message: 'That game is unavailable for voting.',
+          });
+          return;
+        }
         if (binding.role === 'host') {
           if (room.hostPlayerId) return;
           this.lockCupVote(room, msg.gameId);
@@ -2449,6 +2597,14 @@ export class RoomManager {
   }
 
   private attemptStartMatch(room: RoomRecord, senderWs: WebSocket): boolean {
+    if (hostAuth.isGameDisabled(room.selectedGameId)) {
+      this.send(senderWs, {
+        type: 'error',
+        code: 'GAME_DISABLED',
+        message: 'This game is currently disabled by the platform owner. Please pick another game.',
+      });
+      return false;
+    }
     const gate = this.computeRoomReadyGate(room);
     const hasBots = [...room.players.values()].some((p) => p.isBot);
     if (gate.connectedHumanCount === 0 && !hasBots) {
@@ -2482,7 +2638,19 @@ export class RoomManager {
     return true;
   }
 
-  private spinRoomMutator(room: RoomRecord): void {
+  private spinRoomMutator(room: RoomRecord, senderWs?: WebSocket): void {
+    if (!room.mutatorsAllowed) {
+      room.activeMutator = 'normal';
+      if (senderWs) {
+        this.send(senderWs, {
+          type: 'error',
+          code: 'MUTATORS_DISABLED',
+          message: 'Chaos Mutators are disabled for this room.',
+        });
+      }
+      this.broadcastRoom(room);
+      return;
+    }
     const eligible = CHAOS_WHEEL_MUTATORS.filter((m) =>
       isMutatorEligibleFor(m, room.selectedGameId)
     );
@@ -2505,6 +2673,14 @@ export class RoomManager {
   }
 
   private attemptStartTournament(room: RoomRecord, senderWs: WebSocket): boolean {
+    if (this.getVisibleLobbyGames('all').length === 0) {
+      this.send(senderWs, {
+        type: 'error',
+        code: 'GAME_DISABLED',
+        message: 'No enabled games are available for Cup mode.',
+      });
+      return false;
+    }
     const gate = this.computeRoomReadyGate(room);
     const hasBots = [...room.players.values()].some((p) => p.isBot);
     if (gate.connectedHumanCount === 0 && !hasBots) {
@@ -2578,13 +2754,17 @@ export class RoomManager {
   private pickCupVoteCandidates(room: RoomRecord, count = 3): GameId[] {
     const playedSet = new Set<GameId>(room.tournament?.gameQueue ?? []);
     const playerCount = Math.max(1, room.players.size);
+    const enabledCatalog = GAME_CATALOG.filter((g) => !hostAuth.isGameDisabled(g.id));
 
-    const eligible = GAME_CATALOG.filter((g) => {
+    const eligible = enabledCatalog.filter((g) => {
       if (playedSet.has(g.id)) return false;
       return isGameSuitableForPlayerCount(g, playerCount);
     });
-    const basePool = eligible.length >= count ? eligible : GAME_CATALOG.filter((g) => !playedSet.has(g.id));
-    const pool = basePool.length >= count ? basePool : [...GAME_CATALOG];
+    const basePool =
+      eligible.length >= count
+        ? eligible
+        : enabledCatalog.filter((g) => !playedSet.has(g.id));
+    const pool = basePool.length >= count ? basePool : [...enabledCatalog];
 
     // Prefer variety across Arcade, Board, and Card genres when possible
     const genres = ['arcade', 'board', 'card'] as const;
@@ -2790,7 +2970,11 @@ export class RoomManager {
     room.lastSnapshot = null;
     this.clearCardStates(room);
     room.rankings = [];
-    const visibleGames = filterGamesByPlayerMode(room.lobbyFilter);
+    const visibleGames = this.getVisibleLobbyGames(room.lobbyFilter);
+    if (visibleGames.length > 0 && !visibleGames.some((g) => g.id === room.selectedGameId)) {
+      room.selectedGameId = visibleGames[0].id;
+      room.gameSettingValue = visibleGames[0].defaultSetting;
+    }
     const idx = Math.max(
       0,
       visibleGames.findIndex((g) => g.id === room.selectedGameId)
@@ -2967,7 +3151,7 @@ export class RoomManager {
     const COLS = Math.max(1, room.lobbyGameCols || 4);
     const ACTION_COLS = Math.max(1, room.lobbyActionCols || 7);
     const ACTION_COUNT = 7; // 0: Start Game, 1: 5-Game Tournament, 2: Chaos Wheel, 3: Match Setting, 4: Add Robot, 5: Bot Level, 6: Room Setup
-    const filteredGames = filterGamesByPlayerMode(room.lobbyFilter);
+    const filteredGames = this.getVisibleLobbyGames(room.lobbyFilter);
     const focus = room.remoteFocus;
 
     const selectGameAt = (idx: number) => {
@@ -2988,7 +3172,7 @@ export class RoomManager {
         const chosenOpt = PLAYER_FILTER_OPTIONS[clampedIdx];
         if (chosenOpt) {
           room.lobbyFilter = chosenOpt.id;
-          const nextGames = filterGamesByPlayerMode(room.lobbyFilter);
+          const nextGames = this.getVisibleLobbyGames(room.lobbyFilter);
           if (nextGames.length > 0 && !nextGames.some((g) => g.id === room.selectedGameId)) {
             room.selectedGameId = nextGames[0].id;
             room.gameSettingValue = nextGames[0].defaultSetting;
@@ -3004,7 +3188,7 @@ export class RoomManager {
         this.playHostSound(room, 'nav');
       } else if (action === 'down' || action === 'ok') {
         applyFilterAtIndex(focus.index);
-        const nextGames = filterGamesByPlayerMode(room.lobbyFilter);
+        const nextGames = this.getVisibleLobbyGames(room.lobbyFilter);
         if (nextGames.length > 0) {
           focus.zone = 'games';
           const selectedIdx = nextGames.findIndex((g) => g.id === room.selectedGameId);
@@ -3110,7 +3294,7 @@ export class RoomManager {
       } else if (focus.index === 1) {
         this.attemptStartTournament(room, senderWs);
       } else if (focus.index === 2) {
-        this.spinRoomMutator(room);
+        this.spinRoomMutator(room, senderWs);
       } else if (focus.index === 3) {
         const meta = getGameMeta(room.selectedGameId);
         const opts = meta.settingOptions;
@@ -3728,6 +3912,7 @@ export class RoomManager {
 
       // Check whether Frenzy Mode should erupt right now!
       if (
+        room.frenzyAllowed &&
         !result.finished &&
         room.frenzy.triggerCount === 0 &&
         this.shouldTriggerFrenzy(result.snapshot, room.matchElapsedSec, mutator.earlyFrenzy)
@@ -3802,174 +3987,211 @@ export class RoomManager {
       }
 
       if (result.finished) {
-        this.stopGameLoop(room);
-        room.status = 'RESULTS';
-        room.frenzy.freezing = false;
-        room.remoteFocus.modalIndex = 0;
-        this.clearCardStates(room);
-        const finishedMeta = getGameMeta(room.selectedGameId);
-        this.recordActivity(
-          room.code,
-          'match-finished',
-          `Finished match: ${finishedMeta.name}`,
-          `对局结束：${finishedMeta.name}`,
-          room
-        );
-
-        const baseRankings = result.rankings ?? engine.getRankings(room.gameState, currentInputs);
-        const anyBonus = [...room.players.values()].some((p) => p.bonusScore > 0);
-        const RANK_PRIORITY_GAMES = new Set<GameId>([
-          'boom-kittens',
-          'lava-hopper',
-          'royal-bluff',
-          'liars-deck',
-          'color-clash',
-          'property-deal',
-          'dark-flip-clash',
-          'sushi-draft',
-          'flip-seven',
-          'lucky-21',
-          'ten-pair-showdown',
-          'rummy-royale',
-          'sequence-jack',
-          'hearts-breaker',
-          'spades-bidding',
-          'poker-showdown',
-          'tarot-arcana',
-          'baccarat-club',
-          'memory-pairs',
-          'codenames-grid',
-          'fib-party',
-          'word-pulse',
-          'trivia-blitz',
-          'lucky-auction',
-          'big-two-royale',
-          'landlord-clash',
-          'speed-mahjong',
-          'liars-dice-tavern',
-          'undercover-word',
-          'midnight-werewolf',
-          'idiom-chain',
-          'camel-stack-derby',
-          'route-express',
-          'gem-engine-guild',
-          'secret-rank-flags',
-          'row-six-bust',
-          'silent-sync',
-          'one-card-court',
-          'firework-hints',
-          'tunnel-saboteur',
-          'word-tile-crossroads',
-          'rich-street',
-          'ludo-royale',
-          'jungle-ladders',
-          'star-party-board',
-          'reversi-clash',
-          'four-in-a-row',
-          'neon-checkers',
-          'naval-salvo',
-          'carrom-arena',
-          'dungeon-crawl-board',
-          'pit-harvest',
-          'gomoku-blitz',
-          'chess-blitz',
-          'domino-chain',
-          'hexagon-conquest',
-          'backgammon-sprint',
-          'mancala-jewels',
-          'curling-masters',
-          'mosaic-tile-draft',
-          'maze-wall-duel',
-          'corner-polyomino',
-          'pillar-ascent-3d',
-          'hex-island-settlers',
-          'hex-insect-chess',
-          'deep-sea-oxygen',
-          'picross-nonogram',
-          'speed-sudoku-duel',
-          'xiangqi-river-clash',
-          'hyper-pong',
-          'pinball-clash',
-          'blade-duel',
-          'volley-smash',
-          'red-light-dash',
-          'fuse-pass',
-          'bomb-grid',
-          'goose-alert',
-          'truth-bomb',
-          'bomb-tag-arena',
-          'musical-thrones',
-          'laser-jump-rope',
-          'paint-rush',
-          'turbo-drift',
-          'glass-bridge',
-          'canoe-sprint',
-          'egg-rush',
-        ]);
-        const preserveOrder = RANK_PRIORITY_GAMES.has(room.selectedGameId);
-        const enriched = baseRankings.map((r) => {
-          const pObj = room.players.get(r.playerId);
-          return {
-            ...r,
-            avatarId: pObj?.avatarId,
-            teamId: pObj?.teamId ?? null,
-            score: preserveOrder || !anyBonus ? r.score : r.score + (pObj?.bonusScore ?? 0),
-          };
-        });
-        if (anyBonus && !preserveOrder) {
-          enriched.sort((a, b) => b.score - a.score);
-          enriched.forEach((entry, idx) => {
-            entry.rank = idx + 1;
-          });
-        }
-        room.rankings = enriched;
-        room.teamRankings =
-          room.teamMode === 'ffa'
-            ? []
-            : computeTeamStandings(
-                room.teamMode,
-                enriched.map((r) => ({
-                  id: r.playerId,
-                  teamId: r.teamId ?? null,
-                  score: r.score,
-                }))
-              );
-
-        for (const p of room.players.values()) {
-          p.matchStats.matchesPlayed += 1;
-          p.cardPromptStartedAt = null;
-        }
-        for (const r of room.rankings) {
-          if (r.rank === 1) {
-            const winPlayer = room.players.get(r.playerId);
-            if (winPlayer) {
-              winPlayer.matchStats.wins += 1;
-              if (CARD_GAME_IDS.has(room.selectedGameId)) {
-                winPlayer.matchStats.cardWins += 1;
-              }
-            }
-          }
-        }
-
-        if (room.tournament?.active) {
-          this.applyTournamentMatchResult(room);
-        }
-
-        for (const p of room.players.values()) {
-          if (p.connected && !p.isBot && p.ws) {
-            this.send(p.ws, {
-              type: 'player:haptic',
-              pattern: [70, 40, 120],
-              reason: 'win',
-              event: 'podium-reveal',
-              label: 'MATCH COMPLETE!',
-              intensity: 'heavy',
-            });
-          }
-        }
-        this.broadcastRoom(room);
+        this.finalizeMatchToResults(room, result.rankings, false, currentInputs);
       }
     }, TICK_MS);
+  }
+
+  private finalizeMatchToResults(
+    room: RoomRecord,
+    explicitRankings?: RankingEntry[],
+    endedByOwner = false,
+    inputsOverride?: ServerPlayerInputState[]
+  ): void {
+    this.stopGameLoop(room);
+    room.status = 'RESULTS';
+    room.frenzy.freezing = false;
+    room.remoteFocus.modalIndex = 0;
+    this.clearCardStates(room);
+    const finishedMeta = getGameMeta(room.selectedGameId);
+    this.recordActivity(
+      room.code,
+      'match-finished',
+      endedByOwner
+        ? `Match ended by Owner: ${finishedMeta.name}`
+        : `Finished match: ${finishedMeta.name}`,
+      endedByOwner
+        ? `管理员结束了当前对局：${finishedMeta.name}`
+        : `对局结束：${finishedMeta.name}`,
+      room
+    );
+
+    const engine = SERVER_GAMES[room.selectedGameId];
+    const inputs = inputsOverride ?? this.toInputPlayers(room);
+    let baseRankings: RankingEntry[];
+    if (explicitRankings) {
+      baseRankings = explicitRankings;
+    } else if (room.gameState && engine) {
+      baseRankings = engine.getRankings(room.gameState, inputs);
+    } else {
+      const sorted = [...room.players.values()].sort((a, b) => b.score - a.score);
+      baseRankings = sorted.map((p, idx) => ({
+        playerId: p.id,
+        name: p.name,
+        slotIndex: p.slotIndex,
+        color: p.color,
+        avatarId: p.avatarId,
+        teamId: p.teamId,
+        isBot: p.isBot,
+        rank: idx + 1,
+        score: Math.round(p.score),
+        statText: p.statText || `${Math.round(p.score)} pts`,
+        highlight: '',
+      }));
+    }
+
+    const anyBonus = [...room.players.values()].some((p) => p.bonusScore > 0);
+    const RANK_PRIORITY_GAMES = new Set<GameId>([
+      'boom-kittens',
+      'lava-hopper',
+      'royal-bluff',
+      'liars-deck',
+      'color-clash',
+      'property-deal',
+      'dark-flip-clash',
+      'sushi-draft',
+      'flip-seven',
+      'lucky-21',
+      'ten-pair-showdown',
+      'rummy-royale',
+      'sequence-jack',
+      'hearts-breaker',
+      'spades-bidding',
+      'poker-showdown',
+      'tarot-arcana',
+      'baccarat-club',
+      'memory-pairs',
+      'codenames-grid',
+      'fib-party',
+      'word-pulse',
+      'trivia-blitz',
+      'lucky-auction',
+      'big-two-royale',
+      'landlord-clash',
+      'speed-mahjong',
+      'liars-dice-tavern',
+      'undercover-word',
+      'midnight-werewolf',
+      'idiom-chain',
+      'camel-stack-derby',
+      'route-express',
+      'gem-engine-guild',
+      'secret-rank-flags',
+      'row-six-bust',
+      'silent-sync',
+      'one-card-court',
+      'firework-hints',
+      'tunnel-saboteur',
+      'word-tile-crossroads',
+      'rich-street',
+      'ludo-royale',
+      'jungle-ladders',
+      'star-party-board',
+      'reversi-clash',
+      'four-in-a-row',
+      'neon-checkers',
+      'naval-salvo',
+      'carrom-arena',
+      'dungeon-crawl-board',
+      'pit-harvest',
+      'gomoku-blitz',
+      'chess-blitz',
+      'domino-chain',
+      'hexagon-conquest',
+      'backgammon-sprint',
+      'mancala-jewels',
+      'curling-masters',
+      'mosaic-tile-draft',
+      'maze-wall-duel',
+      'corner-polyomino',
+      'pillar-ascent-3d',
+      'hex-island-settlers',
+      'hex-insect-chess',
+      'deep-sea-oxygen',
+      'picross-nonogram',
+      'speed-sudoku-duel',
+      'xiangqi-river-clash',
+      'hyper-pong',
+      'pinball-clash',
+      'blade-duel',
+      'volley-smash',
+      'red-light-dash',
+      'fuse-pass',
+      'bomb-grid',
+      'goose-alert',
+      'truth-bomb',
+      'bomb-tag-arena',
+      'musical-thrones',
+      'laser-jump-rope',
+      'paint-rush',
+      'turbo-drift',
+      'glass-bridge',
+      'canoe-sprint',
+      'egg-rush',
+    ]);
+    const preserveOrder = RANK_PRIORITY_GAMES.has(room.selectedGameId);
+    const enriched = baseRankings.map((r) => {
+      const pObj = room.players.get(r.playerId);
+      return {
+        ...r,
+        avatarId: pObj?.avatarId,
+        teamId: pObj?.teamId ?? null,
+        score: preserveOrder || !anyBonus ? r.score : r.score + (pObj?.bonusScore ?? 0),
+      };
+    });
+    if (anyBonus && !preserveOrder) {
+      enriched.sort((a, b) => b.score - a.score);
+      enriched.forEach((entry, idx) => {
+        entry.rank = idx + 1;
+      });
+    }
+    room.rankings = enriched;
+    room.teamRankings =
+      room.teamMode === 'ffa'
+        ? []
+        : computeTeamStandings(
+            room.teamMode,
+            enriched.map((r) => ({
+              id: r.playerId,
+              teamId: r.teamId ?? null,
+              score: r.score,
+            }))
+          );
+
+    for (const p of room.players.values()) {
+      p.matchStats.matchesPlayed += 1;
+      p.cardPromptStartedAt = null;
+    }
+    for (const r of room.rankings) {
+      if (r.rank === 1) {
+        const winPlayer = room.players.get(r.playerId);
+        if (winPlayer) {
+          winPlayer.matchStats.wins += 1;
+          if (CARD_GAME_IDS.has(room.selectedGameId)) {
+            winPlayer.matchStats.cardWins += 1;
+          }
+        }
+      }
+    }
+
+    if (room.tournament?.active) {
+      this.applyTournamentMatchResult(room);
+    }
+
+    for (const p of room.players.values()) {
+      if (p.connected && !p.isBot && p.ws) {
+        this.send(p.ws, {
+          type: 'player:haptic',
+          pattern: [70, 40, 120],
+          reason: 'win',
+          event: 'podium-reveal',
+          label: 'MATCH COMPLETE!',
+          intensity: 'heavy',
+        });
+      }
+    }
+    room.lastActivityAt = Date.now();
+    this.broadcastRoom(room);
   }
 
   private trackCardSnapshotStats(

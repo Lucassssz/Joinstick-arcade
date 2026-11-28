@@ -15,6 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  applyGameLibraryConfig,
   BOARD_GAME_IDS,
   CARD_GAME_IDS,
   filterGamesByPlayerMode,
@@ -42,6 +43,7 @@ import {
   fetchHostAuthStatus,
   getHostAuthToken,
   getOwnerAdminSession,
+  usePlatformConfig,
   usePublicAccessOpen,
 } from '../lib/hostAuth';
 import tutorialPreviewImg from '../assets/images/ui_shot_03_game_lobby.png';
@@ -228,7 +230,26 @@ export function LandingView({
     return () => observer.disconnect();
   }, []);
 
-  const totalGamesCount = GAME_CATALOG.length;
+  const platformConfig = usePlatformConfig();
+  const disabledGameIdSet = useMemo(
+    () => new Set<GameId>(platformConfig.disabledGameIds),
+    [platformConfig.disabledGameIds]
+  );
+  const featuredGameIdSet = useMemo(
+    () => new Set<GameId>(platformConfig.featuredGameIds),
+    [platformConfig.featuredGameIds]
+  );
+  const enabledCatalog = useMemo(
+    () =>
+      applyGameLibraryConfig(
+        GAME_CATALOG,
+        disabledGameIdSet,
+        platformConfig.featuredGameIds
+      ),
+    [disabledGameIdSet, platformConfig.featuredGameIds]
+  );
+
+  const totalGamesCount = enabledCatalog.length;
 
   const gameTypeCounts = useMemo(() => {
     const sportsKw =
@@ -240,7 +261,7 @@ export function LandingView({
     let sports = 0;
     let party = 0;
     let arcade = 0;
-    for (const g of GAME_CATALOG) {
+    for (const g of enabledCatalog) {
       if (BOARD_GAME_IDS.has(g.id)) {
         board++;
       } else if (CARD_GAME_IDS.has(g.id)) {
@@ -253,7 +274,7 @@ export function LandingView({
       }
     }
     return { arcade, board, card, sports, party };
-  }, []);
+  }, [enabledCatalog]);
 
   const statTargets = useMemo(() => [totalGamesCount, 8, 30], [totalGamesCount]);
   const [displayGames, displayPhones, displayHz] = useCountUp(statTargets, statsAnimated);
@@ -336,9 +357,13 @@ export function LandingView({
   }, [pendingHostTarget, pendingHostGameId, onStartPocket, onHostRoom]);
 
   const filteredGames = useMemo(() => {
-    const base = filterGamesByPlayerMode(playerFilter);
+    const base = applyGameLibraryConfig(
+      filterGamesByPlayerMode(playerFilter),
+      disabledGameIdSet,
+      platformConfig.featuredGameIds
+    );
     return base.map((raw) => getLocalizedGameMeta(raw, lang));
-  }, [playerFilter, lang]);
+  }, [playerFilter, lang, disabledGameIdSet, platformConfig.featuredGameIds]);
 
   const syncActiveCardFromRail = useCallback(() => {
     const el = gamesRailRef.current;
@@ -958,8 +983,8 @@ export function LandingView({
             >
               <h2 className="font-display text-3xl font-extrabold text-white">
                 {t(
-                  `${GAME_CATALOG.length} Games Built for Instant Couch Play`,
-                  `${GAME_CATALOG.length} 款小游戏，即开即玩`
+                  `${totalGamesCount} Games Built for Instant Couch Play`,
+                  `${totalGamesCount} 款小游戏，即开即玩`
                 )}
               </h2>
               <p className="mt-2 text-sm sm:text-base text-[#9CA3AF] max-w-2xl">
@@ -1011,7 +1036,11 @@ export function LandingView({
                 >
                   {PLAYER_FILTER_OPTIONS.map((opt) => {
                     const active = playerFilter === opt.id;
-                    const count = filterGamesByPlayerMode(opt.id).length;
+                    const count = applyGameLibraryConfig(
+                      filterGamesByPlayerMode(opt.id),
+                      disabledGameIdSet,
+                      platformConfig.featuredGameIds
+                    ).length;
                     return (
                       <button
                         key={opt.id}
@@ -1144,6 +1173,7 @@ export function LandingView({
                       index={idx}
                       isSpotlight={isSpotlight}
                       isNearSpotlight={isNearSpotlight}
+                      isFeatured={featuredGameIdSet.has(game.id)}
                       railRoot={railRootEl}
                       onHoverChange={(id) => {
                         if (id) {
@@ -1420,57 +1450,92 @@ export function LandingView({
             </div>
 
             <div className="space-y-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowPlayModeModal(false);
-                  requestHost(undefined, 'host');
-                }}
-                className="w-full p-4 rounded-2xl bg-[#FF4D2E]/12 hover:bg-[#FF4D2E]/20 border border-[#FF4D2E]/40 text-left flex items-center justify-between gap-3 cursor-pointer transition-colors"
-              >
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <div className="w-11 h-11 rounded-xl bg-[#FF4D2E] text-white flex items-center justify-center shrink-0 shadow-[0_3px_0_#B82E17]">
-                    {publicAccessOpen ? (
-                      <Play className="w-5 h-5 fill-current" />
-                    ) : (
-                      <Lock className="w-5 h-5" />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-display text-sm font-extrabold text-white">
-                      {t('Create Game Room', '创建大屏房间')}
+              {(() => {
+                const defaultMode = platformConfig.defaults.roomMode;
+                const tvCard = (
+                  <button
+                    key="tv"
+                    type="button"
+                    autoFocus={defaultMode === 'tv'}
+                    onClick={() => {
+                      setShowPlayModeModal(false);
+                      requestHost(undefined, 'host');
+                    }}
+                    className={`w-full p-4 rounded-2xl text-left flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                      defaultMode === 'tv'
+                        ? 'bg-[#FF4D2E]/20 hover:bg-[#FF4D2E]/28 border-2 border-[#FF4D2E] ring-2 ring-[#FF4D2E]/35'
+                        : 'bg-[#FF4D2E]/12 hover:bg-[#FF4D2E]/20 border border-[#FF4D2E]/40'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-[#FF4D2E] text-white flex items-center justify-center shrink-0 shadow-[0_3px_0_#B82E17]">
+                        {publicAccessOpen ? (
+                          <Play className="w-5 h-5 fill-current" />
+                        ) : (
+                          <Lock className="w-5 h-5" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-display text-sm font-extrabold text-white">
+                            {t('Create Game Room', '创建大屏房间')}
+                          </span>
+                          {defaultMode === 'tv' && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-[#FF4D2E] text-white text-[10px] font-black uppercase tracking-wide">
+                              {t('Default', '默认')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-[#9CA3AF] mt-0.5">
+                          {t('Host on TV or laptop · QR code join', '电视或电脑开房 · 好友扫码加入')}
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-xs text-[#9CA3AF] mt-0.5">
-                      {t('Host on TV or laptop · QR code join', '电视或电脑开房 · 好友扫码加入')}
-                    </div>
-                  </div>
-                </div>
-                <ArrowRight className="w-4 h-4 text-[#FF4D2E] shrink-0" />
-              </button>
+                    <ArrowRight className="w-4 h-4 text-[#FF4D2E] shrink-0" />
+                  </button>
+                );
 
-              <button
-                type="button"
-                onClick={() => {
-                  setShowPlayModeModal(false);
-                  requestHost(undefined, 'pocket');
-                }}
-                className="w-full p-4 rounded-2xl bg-[#10D98B]/12 hover:bg-[#10D98B]/20 border border-[#10D98B]/40 text-left flex items-center justify-between gap-3 cursor-pointer transition-colors"
-              >
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <div className="w-11 h-11 rounded-xl bg-[#10D98B] text-[#071A12] flex items-center justify-center shrink-0 shadow-[0_3px_0_#0A915D]">
-                    <Gamepad2 className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-display text-sm font-extrabold text-white">
-                      {t('Pocket Mode (No Monitor)', '掌机模式（无需大屏）')}
+                const pocketCard = (
+                  <button
+                    key="pocket"
+                    type="button"
+                    autoFocus={defaultMode === 'pocket'}
+                    onClick={() => {
+                      setShowPlayModeModal(false);
+                      requestHost(undefined, 'pocket');
+                    }}
+                    className={`w-full p-4 rounded-2xl text-left flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                      defaultMode === 'pocket'
+                        ? 'bg-[#10D98B]/20 hover:bg-[#10D98B]/28 border-2 border-[#10D98B] ring-2 ring-[#10D98B]/35'
+                        : 'bg-[#10D98B]/12 hover:bg-[#10D98B]/20 border border-[#10D98B]/40'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-[#10D98B] text-[#071A12] flex items-center justify-center shrink-0 shadow-[0_3px_0_#0A915D]">
+                        <Gamepad2 className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-display text-sm font-extrabold text-white">
+                            {t('Pocket Mode (No Monitor)', '掌机模式（无需大屏）')}
+                          </span>
+                          {defaultMode === 'pocket' && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-[#10D98B] text-[#071A12] text-[10px] font-black uppercase tracking-wide">
+                              {t('Default', '默认')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-[#9CA3AF] mt-0.5">
+                          {t('Host & play directly on your phone', '手机直接开房并显示游戏画面')}
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-xs text-[#9CA3AF] mt-0.5">
-                      {t('Host & play directly on your phone', '手机直接开房并显示游戏画面')}
-                    </div>
-                  </div>
-                </div>
-                <ArrowRight className="w-4 h-4 text-[#10D98B] shrink-0" />
-              </button>
+                    <ArrowRight className="w-4 h-4 text-[#10D98B] shrink-0" />
+                  </button>
+                );
+
+                return defaultMode === 'pocket' ? [pocketCard, tvCard] : [tvCard, pocketCard];
+              })()}
 
               <button
                 type="button"

@@ -8,6 +8,7 @@ import { TutorialView } from './components/TutorialView';
 import { RuleChatbotFloatingButton } from './components/RuleChatbotDrawer';
 import { LanguageProvider } from './lib/i18n';
 import { arcadeAudio } from './lib/audio';
+import { fetchPlatformConfig } from './lib/hostAuth';
 
 type AppMode = 'landing' | 'host' | 'controller' | 'pocket' | 'tutorial';
 
@@ -61,6 +62,10 @@ export default function App() {
     setGuideBotGameId(gameId ?? null);
     setGuideBotOpen(true);
   };
+
+  useEffect(() => {
+    void fetchPlatformConfig().catch(() => {});
+  }, []);
 
   useEffect(() => {
     const onPopState = () => {

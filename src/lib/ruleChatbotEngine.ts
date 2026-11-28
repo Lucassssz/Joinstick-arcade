@@ -31,6 +31,7 @@ export interface RuleBotSession {
 export interface RuleBotOptions {
   canSelectGame?: boolean;
   roomPlayerCount?: number | null;
+  disabledGameIds?: ReadonlySet<GameId>;
 }
 
 export interface RuleBotSuggestedGame {
@@ -884,6 +885,12 @@ function getGameIndex(): IndexedGame[] {
   return cachedIndex;
 }
 
+function getEnabledGameIndex(disabledGameIds?: ReadonlySet<GameId>): IndexedGame[] {
+  const full = getGameIndex();
+  if (!disabledGameIds || disabledGameIds.size === 0) return full;
+  return full.filter((item) => !disabledGameIds.has(item.id));
+}
+
 function genreLabelFor(genre: 'arcade' | 'board' | 'card', lang: Language): string {
   if (lang === 'zh') {
     return genre === 'card' ? '卡牌' : genre === 'board' ? '棋盘' : '街机';
@@ -902,9 +909,13 @@ function toSuggestedGame(item: IndexedGame, lang: Language): RuleBotSuggestedGam
   };
 }
 
-function buildMainMenuChoices(activeGameId: GameId | null | undefined, lang: Language): RuleBotChoice[] {
+function buildMainMenuChoices(
+  activeGameId: GameId | null | undefined,
+  lang: Language,
+  disabledGameIds?: ReadonlySet<GameId>
+): RuleBotChoice[] {
   const choices: RuleBotChoice[] = [];
-  if (activeGameId) {
+  if (activeGameId && !disabledGameIds?.has(activeGameId)) {
     const meta = getLocalizedGameMeta(getGameMeta(activeGameId), lang);
     choices.push({
       id: `current_${activeGameId}`,
@@ -939,11 +950,15 @@ function mainMenuChoice(lang: Language): RuleBotChoice {
   };
 }
 
-function buildCategoryReply(categoryId: GuideCategoryId, lang: Language): RuleBotReply {
+function buildCategoryReply(
+  categoryId: GuideCategoryId,
+  lang: Language,
+  disabledGameIds?: ReadonlySet<GameId>
+): RuleBotReply {
   const cat = GUIDE_CATEGORIES.find((c) => c.id === categoryId) ?? GUIDE_CATEGORIES[0];
 
   if (categoryId === 'game-rules') {
-    const total = GAME_CATALOG.length;
+    const total = getEnabledGameIndex(disabledGameIds).length;
     const choices: RuleBotChoice[] = [
       {
         id: 'pick_200',
@@ -1075,7 +1090,10 @@ function buildTopicReply(topic: GuideTopicEntry, lang: Language): RuleBotReply {
   };
 }
 
-function findMatchingGames(query: string): { best: IndexedGame | null; runnersUp: IndexedGame[]; score: number } {
+function findMatchingGames(
+  query: string,
+  disabledGameIds?: ReadonlySet<GameId>
+): { best: IndexedGame | null; runnersUp: IndexedGame[]; score: number } {
   const norm = normalizeText(query);
   const compact = compactText(query);
   if (!norm) return { best: null, runnersUp: [], score: 0 };
@@ -1083,7 +1101,7 @@ function findMatchingGames(query: string): { best: IndexedGame | null; runnersUp
   const queryTokens = norm.split(' ').filter((w) => w.length >= 2);
   const scored: { item: IndexedGame; score: number }[] = [];
 
-  for (const item of getGameIndex()) {
+  for (const item of getEnabledGameIndex(disabledGameIds)) {
     let bestScore = 0;
 
     for (const term of item.searchNorms) {
@@ -1594,16 +1612,17 @@ function getDefaultSettingDisplay(meta: GameMetadata): { label: string; value: n
 function buildCompareReply(
   candidateIds: GameId[],
   query: string,
-  lang: Language
+  lang: Language,
+  disabledGameIds?: ReadonlySet<GameId>
 ): RuleBotReply {
-  const index = getGameIndex();
+  const index = getEnabledGameIndex(disabledGameIds);
   const items = candidateIds
     .map((id) => index.find((g) => g.id === id))
     .filter((g): g is IndexedGame => Boolean(g))
     .slice(0, 6);
 
   if (items.length < 2) {
-    return buildWelcomeReply(null, lang);
+    return buildWelcomeReply(null, lang, disabledGameIds);
   }
 
   const norm = normalizeText(query);
@@ -1784,10 +1803,11 @@ function buildRecommendationReply(
   lang: Language,
   activeGameId?: GameId | null,
   session?: RuleBotSession,
-  roomPlayerCount?: number | null
+  roomPlayerCount?: number | null,
+  disabledGameIds?: ReadonlySet<GameId>
 ): { reply: RuleBotReply; resolvedPartySize: number | null | undefined } {
   const norm = normalizeText(query);
-  const index = getGameIndex();
+  const index = getEnabledGameIndex(disabledGameIds);
 
   const wantsCard = /(card|uno|poker|deck|mahjong|卡牌|扑克|打牌|纸牌|麻将)/.test(norm);
   const wantsBoard = /(board|chess|tabletop|grid|dice|棋盘|桌游|象棋|棋)/.test(norm);
@@ -1900,6 +1920,7 @@ function buildRecommendationReply(
   const picks = pool.slice(0, 6);
   const suggestedGames = picks.map((p) => toSuggestedGame(p, lang));
 
+  const enabledTotal = index.length;
   const partyContextText =
     effectivePartySize != null
       ? roomSize === effectivePartySize && queryPartySize == null
@@ -1910,8 +1931,8 @@ function buildRecommendationReply(
         ? `已按 ${effectivePartySize} 人筛选出 ${pool.length} 款全员可玩的游戏！点击任意游戏立刻查看规则与操作：`
         : `Filtered for ${effectivePartySize} ${effectivePartySize === 1 ? 'player' : 'players'} — found ${pool.length} games that seat everyone! Tap any game below for rules & controls:`
       : lang === 'zh'
-      ? `在 ${GAME_CATALOG.length} 款游戏中为你找到 ${pool.length} 款匹配项目！点击任意游戏立刻查看规则与操作：`
-      : `Found ${pool.length} matching games across our ${GAME_CATALOG.length}-game catalog! Tap any game below to view its rules & controls:`;
+      ? `在 ${enabledTotal} 款游戏中为你找到 ${pool.length} 款匹配项目！点击任意游戏立刻查看规则与操作：`
+      : `Found ${pool.length} matching games across our ${enabledTotal}-game catalog! Tap any game below to view its rules & controls:`;
 
   return {
     resolvedPartySize: queryPartySize ?? session?.partySize ?? (roomSize ?? null),
@@ -1922,7 +1943,7 @@ function buildRecommendationReply(
       choices: [
         {
           id: 'rec_picker',
-          label: lang === 'zh' ? `搜索全部 ${GAME_CATALOG.length} 款` : `Browse All ${GAME_CATALOG.length} Games`,
+          label: lang === 'zh' ? `搜索全部 ${enabledTotal} 款` : `Browse All ${enabledTotal} Games`,
           accentHex: '#00C2FF',
           action: 'open-picker',
           value: 'picker',
@@ -1967,8 +1988,12 @@ function finalizeReplySession(
   };
 }
 
-export function buildWelcomeReply(activeGameId: GameId | null | undefined, lang: Language): RuleBotReply {
-  const totalGames = GAME_CATALOG.length;
+export function buildWelcomeReply(
+  activeGameId: GameId | null | undefined,
+  lang: Language,
+  disabledGameIds?: ReadonlySet<GameId>
+): RuleBotReply {
+  const totalGames = getEnabledGameIndex(disabledGameIds).length;
   return {
     title:
       lang === 'zh'
@@ -1978,7 +2003,7 @@ export function buildWelcomeReply(activeGameId: GameId | null | undefined, lang:
       lang === 'zh'
         ? `今天我可以帮你什么？请选择下方任意分类快速了解整个平台的使用教程与全部 ${totalGames} 款游戏规则，或直接输入问题：`
         : `How can I help you today? Tap any category below for step-by-step platform tutorials and rules for all ${totalGames} games—or type any question below:`,
-    choices: buildMainMenuChoices(activeGameId, lang),
+    choices: buildMainMenuChoices(activeGameId, lang, disabledGameIds),
     quickPrompts:
       lang === 'zh'
         ? ['口袋模式怎么玩？', '色彩风暴(UNO)规则', '没有声音怎么办？']
@@ -1993,8 +2018,9 @@ export function resolveGuideChoice(
   session?: RuleBotSession,
   options?: RuleBotOptions
 ): RuleBotReply {
+  const disabledGameIds = options?.disabledGameIds;
   if (choice.action === 'menu') {
-    const welcome = buildWelcomeReply(contextGameId, lang);
+    const welcome = buildWelcomeReply(contextGameId, lang, disabledGameIds);
     return {
       ...welcome,
       session: {
@@ -2007,7 +2033,7 @@ export function resolveGuideChoice(
   }
   if (choice.action === 'category') {
     return finalizeReplySession(
-      buildCategoryReply(choice.value as GuideCategoryId, lang),
+      buildCategoryReply(choice.value as GuideCategoryId, lang, disabledGameIds),
       'unknown',
       session
     );
@@ -2028,10 +2054,12 @@ export function answerRuleQuestion(
 ): RuleBotReply {
   const query = rawQuery.trim();
   const canSelectGame = Boolean(options?.canSelectGame);
+  const disabledGameIds = options?.disabledGameIds;
+  const enabledIndex = getEnabledGameIndex(disabledGameIds);
   const useSession = session !== undefined;
 
   if (!query) {
-    const welcome = buildWelcomeReply(contextGameId, lang);
+    const welcome = buildWelcomeReply(contextGameId, lang, disabledGameIds);
     return {
       ...welcome,
       session: {
@@ -2044,11 +2072,11 @@ export function answerRuleQuestion(
   }
 
   const intent = detectIntent(query);
-  const gameMatch = findMatchingGames(query);
+  const gameMatch = findMatchingGames(query, disabledGameIds);
   const topicMatch = matchGuideTopic(query);
 
   if (intent === 'greeting') {
-    const welcome = buildWelcomeReply(contextGameId, lang);
+    const welcome = buildWelcomeReply(contextGameId, lang, disabledGameIds);
     return {
       ...welcome,
       session: {
@@ -2063,7 +2091,7 @@ export function answerRuleQuestion(
   // 0A. Comparison questions against session.lastCandidates (when session parameter is provided)
   if (useSession && intent === 'compare' && (session.lastCandidates?.length ?? 0) >= 2) {
     return finalizeReplySession(
-      buildCompareReply(session.lastCandidates!, query, lang),
+      buildCompareReply(session.lastCandidates!, query, lang, disabledGameIds),
       'compare',
       session
     );
@@ -2074,7 +2102,7 @@ export function answerRuleQuestion(
     const ordIdx = parseOrdinalIndex(query);
     if (ordIdx !== null && ordIdx >= 0 && ordIdx < session.lastCandidates!.length) {
       const targetId = session.lastCandidates![ordIdx];
-      const targetItem = getGameIndex().find((g) => g.id === targetId);
+      const targetItem = enabledIndex.find((g) => g.id === targetId);
       if (targetItem) {
         const subIntent: Intent =
           intent === 'controls' || intent === 'settings' || intent === 'players' ? intent : 'rules';
@@ -2094,7 +2122,8 @@ export function answerRuleQuestion(
       lang,
       (useSession ? session.lastGameId : undefined) ?? contextGameId,
       useSession ? session : undefined,
-      options?.roomPlayerCount
+      options?.roomPlayerCount,
+      disabledGameIds
     );
     return finalizeReplySession(reply, 'recommend', session, resolvedPartySize);
   }
@@ -2115,7 +2144,7 @@ export function answerRuleQuestion(
 
   // 3A. Pronoun follow-up about remembered/session game takes precedence over generic topics
   if (rememberedGameId && isFollowUpAttribute && hasPronounFollowUpCue(query)) {
-    const rememberedItem = getGameIndex().find((g) => g.id === rememberedGameId);
+    const rememberedItem = enabledIndex.find((g) => g.id === rememberedGameId);
     if (rememberedItem) {
       return finalizeReplySession(
         buildGameRulesReply(rememberedItem, lang, intent, canSelectGame),
@@ -2132,7 +2161,7 @@ export function answerRuleQuestion(
 
   // 4. Follow-up question about currently active or remembered game
   if (rememberedGameId && isFollowUpAttribute) {
-    const ctxItem = getGameIndex().find((g) => g.id === rememberedGameId);
+    const ctxItem = enabledIndex.find((g) => g.id === rememberedGameId);
     if (ctxItem) {
       return finalizeReplySession(
         buildGameRulesReply(ctxItem, lang, intent, canSelectGame),
@@ -2178,24 +2207,28 @@ export function answerRuleQuestion(
   }
 
   // 6. Helpful smart fallback back to the 6 preset categories
+  const enabledCount = enabledIndex.length;
   return finalizeReplySession(
     {
       title: lang === 'zh' ? '不太确定你想问什么 — 可以直接点下面分类！' : 'Not sure what you meant—pick a category below!',
       text:
         lang === 'zh'
-          ? `你可以点选下方任意教程分类，或直接输入 ${GAME_CATALOG.length} 款游戏中的任意名称（如“UNO”、“骗子酒馆”、“21点”、“五子棋”）：`
-          : `Tap any guide category below, or type any of our ${GAME_CATALOG.length} game names (like “Color Clash”, “Liar’s Deck”, “Lucky 21”, or “Bumper Brawl”):`,
-      choices: buildMainMenuChoices(contextGameId, lang),
+          ? `你可以点选下方任意教程分类，或直接输入 ${enabledCount} 款可用游戏中的任意名称：`
+          : `Tap any guide category below, or type any of our ${enabledCount} available game names:`,
+      choices: buildMainMenuChoices(contextGameId, lang, disabledGameIds),
       quickPrompts:
         lang === 'zh'
-          ? ['新手入门教程', '200 款游戏规则', '常见问题排查']
-          : ['Getting started', '200 game rules', 'Quick fixes'],
+          ? ['新手入门教程', `${enabledCount} 款游戏规则`, '常见问题排查']
+          : ['Getting started', `${enabledCount} game rules`, 'Quick fixes'],
     },
     'unknown',
     session
   );
 }
 
-export function getAllSearchableGames(lang: Language): RuleBotSuggestedGame[] {
-  return getGameIndex().map((item) => toSuggestedGame(item, lang));
+export function getAllSearchableGames(
+  lang: Language,
+  disabledGameIds?: ReadonlySet<GameId>
+): RuleBotSuggestedGame[] {
+  return getEnabledGameIndex(disabledGameIds).map((item) => toSuggestedGame(item, lang));
 }

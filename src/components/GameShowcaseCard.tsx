@@ -19,6 +19,7 @@ interface GameShowcaseCardProps {
   index: number;
   isSpotlight: boolean;
   isNearSpotlight: boolean;
+  isFeatured?: boolean;
   railRoot: HTMLElement | null;
   onHoverChange: (gameId: GameId | null) => void;
   onOpenDetails: (gameId: GameId) => void;
@@ -34,6 +35,7 @@ export function GameShowcaseCard({
   index,
   isSpotlight,
   isNearSpotlight,
+  isFeatured = false,
   railRoot,
   onHoverChange,
   onOpenDetails,
@@ -215,6 +217,12 @@ export function GameShowcaseCard({
               isLoading && !isSpotlight ? 'brightness-[0.86]' : ''
             }`}
           />
+
+          {isFeatured && (
+            <span className="pointer-events-none absolute top-2.5 left-2.5 z-10 px-2 py-0.5 rounded-lg bg-[#FFB800] text-[#14120B] font-mono text-[10px] font-black uppercase tracking-wide shadow-md">
+              ★ {t('Featured', '精选')}
+            </span>
+          )}
 
           {/* Subtle Shimmer Sweep Overlay during IntersectionObserver Preload */}
           {isLoading && !isSpotlight && (

@@ -15,6 +15,7 @@ interface ChaosWheelModalProps {
   spinSeq: number;
   remoteLocked: boolean;
   hostName?: string;
+  mutatorsAllowed?: boolean;
   onSpin: () => void;
   onSelectMutator: (id: MutatorId) => void;
   onClose: () => void;
@@ -47,6 +48,7 @@ export function ChaosWheelModal({
   spinSeq,
   remoteLocked,
   hostName,
+  mutatorsAllowed = true,
   onSpin,
   onSelectMutator,
   onClose,
@@ -133,6 +135,16 @@ export function ChaosWheelModal({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {/* Owner Policy Banner when Mutators are Disabled for This Room */}
+            {!mutatorsAllowed && (
+              <div className="mx-4 sm:mx-6 mt-4 rounded-xl bg-[#FFB800]/12 border border-[#FFB800]/45 px-4 py-2.5 text-xs font-semibold text-[#FFD166] shrink-0">
+                {t(
+                  'Chaos Mutators are disabled for this room by the platform owner. Matches stay on Classic rules.',
+                  '平台管理员已为本房间关闭混沌规则，本房间对局将保持经典规则。'
+                )}
+              </div>
+            )}
 
             {/* Body */}
             <div className="p-4 sm:p-6 flex-1 min-h-0 overflow-y-auto arcade-scrollbar grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
@@ -234,12 +246,14 @@ export function ChaosWheelModal({
                   <button
                     type="button"
                     onClick={onSpin}
-                    disabled={spinning}
-                    className="tactile-btn flex-1 min-w-[160px] h-11 px-5 rounded-xl bg-[#FF4D2E] hover:bg-[#FF6145] disabled:opacity-60 text-white font-display font-extrabold text-sm shadow-[0_3px_0_#B82E17] inline-flex items-center justify-center gap-2 cursor-pointer"
+                    disabled={spinning || !mutatorsAllowed}
+                    className="tactile-btn flex-1 min-w-[160px] h-11 px-5 rounded-xl bg-[#FF4D2E] hover:bg-[#FF6145] disabled:opacity-50 disabled:cursor-not-allowed text-white font-display font-extrabold text-sm shadow-[0_3px_0_#B82E17] inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Flame className={`w-4 h-4 ${spinning ? 'animate-spin' : ''}`} />
                     <span>
-                      {spinning
+                      {!mutatorsAllowed
+                        ? t('Mutators Disabled', '混沌规则已关闭')
+                        : spinning
                         ? t('Spinning...', '轮盘飞转中...')
                         : t('Spin Chaos Wheel!', '转动混沌轮盘！')}
                     </span>
@@ -274,15 +288,19 @@ export function ChaosWheelModal({
                 </div>
                 {MUTATORS.map((mut) => {
                   const selected = mut.id === activeMutator;
+                  const blocked = !mutatorsAllowed && mut.id !== 'normal';
                   return (
                     <button
                       key={mut.id}
                       type="button"
+                      disabled={blocked}
                       onClick={() => onSelectMutator(mut.id)}
-                      className={`w-full text-left p-3 rounded-xl border-2 transition-all flex items-start justify-between gap-3 cursor-pointer ${
-                        selected
-                          ? 'bg-[#202633]'
-                          : 'bg-[#151820] border-[#262C38] hover:border-[#3A4356]'
+                      className={`w-full text-left p-3 rounded-xl border-2 transition-all flex items-start justify-between gap-3 ${
+                        blocked
+                          ? 'bg-[#12151C] border-[#1F2430] opacity-45 cursor-not-allowed'
+                          : selected
+                          ? 'bg-[#202633] cursor-pointer'
+                          : 'bg-[#151820] border-[#262C38] hover:border-[#3A4356] cursor-pointer'
                       }`}
                       style={selected ? { borderColor: mut.accentHex } : undefined}
                     >

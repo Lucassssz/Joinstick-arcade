@@ -2621,6 +2621,86 @@ export function getGameMeta(id: GameId): GameMetadata {
   return GAME_BY_ID[id] ?? GAME_CATALOG[0];
 }
 
+export function isValidGameId(id: string): id is GameId {
+  return Object.prototype.hasOwnProperty.call(GAME_BY_ID, id);
+}
+
+export interface GamePackGroup {
+  id: string;
+  nameEn: string;
+  nameZh: string;
+  games: GameMetadata[];
+}
+
+const EXPANSION_PACK_SPECS: Array<{
+  id: string;
+  nameEn: string;
+  nameZh: string;
+  catalog: GameMetadata[];
+}> = [
+  { id: 'pack-malaysian', nameEn: 'Malaysian Heritage Pack', nameZh: '马来西亚经典包', catalog: PACK_MALAYSIAN_GAME_CATALOG },
+  { id: 'pack-chinese-viral', nameEn: 'Chinese Viral Pack', nameZh: '国潮爆款包', catalog: PACK_CHINESE_VIRAL_GAME_CATALOG },
+  { id: 'pack-global-viral', nameEn: 'Global Viral Pack', nameZh: '全球热门包', catalog: PACK_GLOBAL_VIRAL_GAME_CATALOG },
+  { id: 'pack-retro-arcade', nameEn: 'Retro Arcade Pack', nameZh: '复古街机包', catalog: PACK_RETRO_ARCADE_GAME_CATALOG },
+  { id: 'pack-sports-physics', nameEn: 'Sports & Physics Pack', nameZh: '体育物理包', catalog: PACK_SPORTS_PHYSICS_GAME_CATALOG },
+  { id: 'pack-chaos-survival', nameEn: 'Chaos Survival Pack', nameZh: '大乱斗生存包', catalog: PACK_CHAOS_SURVIVAL_GAME_CATALOG },
+  { id: 'pack-strategy-classics', nameEn: 'Strategy Classics Pack', nameZh: '策略经典包', catalog: PACK_STRATEGY_CLASSICS_CATALOG },
+  { id: 'pack-physics-builder', nameEn: 'Physics Builder Pack', nameZh: '物理建造包', catalog: PACK_PHYSICS_BUILDER_GAME_CATALOG },
+  { id: 'pack-crew-defense', nameEn: 'Crew & Defense Pack', nameZh: '协作防守包', catalog: PACK_CREW_DEFENSE_GAME_CATALOG },
+  { id: 'pack-tabletop-gems', nameEn: 'Tabletop Gems Pack', nameZh: '桌游精选包', catalog: PACK_TABLETOP_GEMS_GAME_CATALOG },
+  { id: 'pack-mind-logic', nameEn: 'Mind & Logic Pack', nameZh: '脑力逻辑包', catalog: PACK_MIND_LOGIC_GAME_CATALOG },
+  { id: 'pack-cult-heritage', nameEn: 'Cultural Heritage Pack', nameZh: '文化传承包', catalog: PACK_CULT_HERITAGE_GAME_CATALOG },
+];
+
+const EXPANSION_GAME_ID_SET = new Set<GameId>(
+  EXPANSION_PACK_SPECS.flatMap((spec) => spec.catalog.map((g) => g.id))
+);
+
+export const GAME_PACK_GROUPS: GamePackGroup[] = [
+  {
+    id: 'core-originals',
+    nameEn: 'Core Arcade Originals',
+    nameZh: '核心原创游戏',
+    games: GAME_CATALOG.filter((g) => !EXPANSION_GAME_ID_SET.has(g.id)).map(
+      (g) => GAME_BY_ID[g.id] ?? g
+    ),
+  },
+  ...EXPANSION_PACK_SPECS.map((spec) => ({
+    id: spec.id,
+    nameEn: spec.nameEn,
+    nameZh: spec.nameZh,
+    games: spec.catalog.map((g) => GAME_BY_ID[g.id] ?? g),
+  })),
+];
+
+export function applyGameLibraryConfig(
+  games: readonly GameMetadata[],
+  disabledIds: ReadonlySet<GameId>,
+  featuredIds: readonly GameId[]
+): GameMetadata[] {
+  const enabled = disabledIds.size === 0 ? [...games] : games.filter((g) => !disabledIds.has(g.id));
+  if (featuredIds.length === 0 || enabled.length <= 1) return enabled;
+  const featuredRank = new Map<GameId, number>();
+  for (let i = 0; i < featuredIds.length; i++) {
+    const id = featuredIds[i];
+    if (!disabledIds.has(id) && !featuredRank.has(id)) {
+      featuredRank.set(id, i);
+    }
+  }
+  if (featuredRank.size === 0) return enabled;
+  const featured: GameMetadata[] = [];
+  const rest: GameMetadata[] = [];
+  for (const game of enabled) {
+    if (featuredRank.has(game.id)) {
+      featured.push(game);
+    } else {
+      rest.push(game);
+    }
+  }
+  featured.sort((a, b) => (featuredRank.get(a.id) ?? 999) - (featuredRank.get(b.id) ?? 999));
+  return [...featured, ...rest];
+}
+
 export function filterGamesByPlayerMode(mode: PlayerFilterMode): GameMetadata[] {
   if (mode === 'all') return GAME_CATALOG;
   if (mode === 'heritage') {

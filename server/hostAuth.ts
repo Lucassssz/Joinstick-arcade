@@ -2,9 +2,48 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import type { GameId } from '../src/shared/types.ts';
+import { isValidGameId } from '../src/shared/games.ts';
 
 export type HostAuthRole = 'master' | 'guest';
 export type GuestPassMode = 'single-use' | 'timed';
+
+export type OwnerAuditKind =
+  | 'pin-changed'
+  | 'pin-verify-failed'
+  | 'platform-locked'
+  | 'platform-unlocked'
+  | 'pass-minted'
+  | 'pass-revoked'
+  | 'room-closed'
+  | 'game-library-changed'
+  | 'defaults-changed'
+  | 'force-end-match'
+  | 'host-transferred';
+
+export interface OwnerAuditEntry {
+  id: string;
+  timestamp: number;
+  kind: OwnerAuditKind;
+  detailEn: string;
+  detailZh: string;
+}
+
+export type PlatformDefaultBotDifficulty = 'chill' | 'spicy';
+export type PlatformDefaultRoomMode = 'pocket' | 'tv' | null;
+
+export interface PlatformDefaults {
+  botDifficulty: PlatformDefaultBotDifficulty;
+  roomMode: PlatformDefaultRoomMode;
+  mutatorsAllowed: boolean;
+  frenzyAllowed: boolean;
+}
+
+export interface PlatformConfig {
+  disabledGameIds: GameId[];
+  featuredGameIds: GameId[];
+  defaults: PlatformDefaults;
+}
 
 export interface GuestPassSummary {
   id: string;
@@ -29,11 +68,15 @@ interface MasterPinHashRecord {
   updatedAt?: number;
   publicAccessOpen?: boolean;
   lastLockedAt?: number;
+  disabledGameIds?: GameId[];
+  featuredGameIds?: GameId[];
+  defaults?: PlatformDefaults;
+  auditLog?: OwnerAuditEntry[];
 }
 
 export type HostSessionScope = 'owner-admin' | 'room-host';
 
-interface HostSessionPayload {
+export interface HostSessionPayload {
   jti: string;
   role: HostAuthRole;
   scope?: HostSessionScope;
@@ -54,6 +97,30 @@ const SINGLE_USE_PASS_TTL_MS = 2 * 60 * 60 * 1000;
 const RATE_WINDOW_MS = 5 * 60 * 1000;
 const MAX_FAILURES_PER_WINDOW = 12;
 const PASS_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const MAX_FEATURED_GAMES = 5;
+const MAX_AUDIT_ENTRIES = 300;
+const AUDIT_24H_MS = 24 * 60 * 60 * 1000;
+
+const DEFAULT_PLATFORM_DEFAULTS: PlatformDefaults = {
+  botDifficulty: 'chill',
+  roomMode: null,
+  mutatorsAllowed: true,
+  frenzyAllowed: true,
+};
+
+const VALID_AUDIT_KINDS = new Set<OwnerAuditKind>([
+  'pin-changed',
+  'pin-verify-failed',
+  'platform-locked',
+  'platform-unlocked',
+  'pass-minted',
+  'pass-revoked',
+  'room-closed',
+  'game-library-changed',
+  'defaults-changed',
+  'force-end-match',
+  'host-transferred',
+]);
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const OWNER_AUTH_DATA_DIR = path.resolve(CURRENT_DIR, '..', 'data');
@@ -79,6 +146,67 @@ function isValidHashRecord(value: unknown): value is MasterPinHashRecord {
   );
 }
 
+function sanitizePersistedGameIds(raw: unknown): GameId[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<GameId>();
+  const out: GameId[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && isValidGameId(item) && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function sanitizePersistedDefaults(raw: unknown): PlatformDefaults {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_PLATFORM_DEFAULTS };
+  const candidate = raw as Partial<PlatformDefaults>;
+  return {
+    botDifficulty: candidate.botDifficulty === 'spicy' ? 'spicy' : 'chill',
+    roomMode:
+      candidate.roomMode === 'pocket' || candidate.roomMode === 'tv'
+        ? candidate.roomMode
+        : null,
+    mutatorsAllowed:
+      typeof candidate.mutatorsAllowed === 'boolean'
+        ? candidate.mutatorsAllowed
+        : DEFAULT_PLATFORM_DEFAULTS.mutatorsAllowed,
+    frenzyAllowed:
+      typeof candidate.frenzyAllowed === 'boolean'
+        ? candidate.frenzyAllowed
+        : DEFAULT_PLATFORM_DEFAULTS.frenzyAllowed,
+  };
+}
+
+function sanitizePersistedAuditLog(raw: unknown): OwnerAuditEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: OwnerAuditEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Partial<OwnerAuditEntry>;
+    if (
+      typeof e.id === 'string' &&
+      e.id.length > 0 &&
+      typeof e.timestamp === 'number' &&
+      Number.isFinite(e.timestamp) &&
+      typeof e.kind === 'string' &&
+      VALID_AUDIT_KINDS.has(e.kind as OwnerAuditKind) &&
+      typeof e.detailEn === 'string' &&
+      typeof e.detailZh === 'string'
+    ) {
+      out.push({
+        id: e.id,
+        timestamp: e.timestamp,
+        kind: e.kind as OwnerAuditKind,
+        detailEn: e.detailEn.slice(0, 300),
+        detailZh: e.detailZh.slice(0, 300),
+      });
+    }
+  }
+  return out.slice(-MAX_AUDIT_ENTRIES);
+}
+
 class HostAuthService {
   private readonly signingSecret: string;
   private activeMasterHash: MasterPinHashRecord;
@@ -89,6 +217,11 @@ class HostAuthService {
   private readonly rateLimits = new Map<string, RateBucket>();
   private publicAccessOpen = false;
   private lastLockedAt = Date.now();
+  private disabledGameIds: GameId[] = [];
+  private disabledGameIdSet = new Set<GameId>();
+  private featuredGameIds: GameId[] = [];
+  private platformDefaults: PlatformDefaults = { ...DEFAULT_PLATFORM_DEFAULTS };
+  private auditLog: OwnerAuditEntry[] = [];
 
   constructor() {
     this.signingSecret =
@@ -100,6 +233,13 @@ class HostAuthService {
       typeof persisted?.lastLockedAt === 'number' && Number.isFinite(persisted.lastLockedAt)
         ? persisted.lastLockedAt
         : Date.now();
+    this.disabledGameIds = sanitizePersistedGameIds(persisted?.disabledGameIds);
+    this.disabledGameIdSet = new Set<GameId>(this.disabledGameIds);
+    this.featuredGameIds = sanitizePersistedGameIds(persisted?.featuredGameIds)
+      .filter((id) => !this.disabledGameIdSet.has(id))
+      .slice(0, MAX_FEATURED_GAMES);
+    this.platformDefaults = sanitizePersistedDefaults(persisted?.defaults);
+    this.auditLog = sanitizePersistedAuditLog(persisted?.auditLog);
   }
 
   private loadPersistedMasterHash(): MasterPinHashRecord | null {
@@ -116,6 +256,10 @@ class HostAuthService {
             typeof parsed.publicAccessOpen === 'boolean' ? parsed.publicAccessOpen : false,
           lastLockedAt:
             typeof parsed.lastLockedAt === 'number' ? parsed.lastLockedAt : undefined,
+          disabledGameIds: sanitizePersistedGameIds(parsed.disabledGameIds),
+          featuredGameIds: sanitizePersistedGameIds(parsed.featuredGameIds),
+          defaults: sanitizePersistedDefaults(parsed.defaults),
+          auditLog: sanitizePersistedAuditLog(parsed.auditLog),
         };
       }
       return null;
@@ -133,6 +277,10 @@ class HostAuthService {
         updatedAt: base.updatedAt ?? Date.now(),
         publicAccessOpen: this.publicAccessOpen,
         lastLockedAt: this.lastLockedAt,
+        disabledGameIds: [...this.disabledGameIds],
+        featuredGameIds: [...this.featuredGameIds],
+        defaults: { ...this.platformDefaults },
+        auditLog: this.auditLog.slice(-MAX_AUDIT_ENTRIES),
       };
       this.activeMasterHash = toSave;
       fs.mkdirSync(OWNER_AUTH_DATA_DIR, { recursive: true, mode: 0o700 });
@@ -145,6 +293,35 @@ class HostAuthService {
     } catch (err) {
       console.warn('[HostAuth] Could not persist updated Owner Auth state to disk:', err);
     }
+  }
+
+  private appendAudit(kind: OwnerAuditKind, detailEn: string, detailZh: string, persist = true): void {
+    const entry: OwnerAuditEntry = {
+      id: crypto.randomUUID(),
+      timestamp: Date.now(),
+      kind,
+      detailEn: detailEn.slice(0, 300),
+      detailZh: detailZh.slice(0, 300),
+    };
+    this.auditLog.push(entry);
+    if (this.auditLog.length > MAX_AUDIT_ENTRIES) {
+      this.auditLog = this.auditLog.slice(-MAX_AUDIT_ENTRIES);
+    }
+    if (persist) {
+      this.persistMasterHash();
+    }
+  }
+
+  public recordOwnerAudit(kind: OwnerAuditKind, detailEn: string, detailZh: string): void {
+    this.appendAudit(kind, detailEn, detailZh, true);
+  }
+
+  public verifyOwnerAdminToken(token?: string | null): HostSessionPayload | null {
+    const session = this.verifyToken(token);
+    if (!session || session.role !== 'master' || session.scope !== 'owner-admin') {
+      return null;
+    }
+    return session;
   }
 
   public isMasterConfigured(): boolean {
@@ -163,14 +340,207 @@ class HostAuthService {
     return this.lastLockedAt;
   }
 
+  public isGameDisabled(gameId: GameId): boolean {
+    return this.disabledGameIdSet.has(gameId);
+  }
+
+  public getDisabledGameIdSet(): ReadonlySet<GameId> {
+    return this.disabledGameIdSet;
+  }
+
+  public getFeaturedGameIds(): readonly GameId[] {
+    return this.featuredGameIds;
+  }
+
+  public getPlatformDefaults(): PlatformDefaults {
+    return { ...this.platformDefaults };
+  }
+
+  public getPlatformConfig(): PlatformConfig {
+    return {
+      disabledGameIds: [...this.disabledGameIds],
+      featuredGameIds: [...this.featuredGameIds],
+      defaults: { ...this.platformDefaults },
+    };
+  }
+
+  public updateGameLibrary(
+    token: string | null | undefined,
+    payload: { disabledGameIds?: unknown; featuredGameIds?: unknown }
+  ):
+    | { ok: true; config: PlatformConfig }
+    | { ok: false; status: number; error: string } {
+    const session = this.verifyOwnerAdminToken(token);
+    if (!session) {
+      return { ok: false, status: 403, error: 'Master authorization required.' };
+    }
+
+    let nextDisabled = [...this.disabledGameIds];
+    let nextFeatured = [...this.featuredGameIds];
+
+    if (payload.disabledGameIds !== undefined) {
+      if (!Array.isArray(payload.disabledGameIds)) {
+        return { ok: false, status: 400, error: 'disabledGameIds must be an array.' };
+      }
+      const seen = new Set<GameId>();
+      const parsed: GameId[] = [];
+      for (const item of payload.disabledGameIds) {
+        if (typeof item !== 'string' || !isValidGameId(item)) {
+          return { ok: false, status: 400, error: `Unknown game ID in disabledGameIds.` };
+        }
+        if (!seen.has(item)) {
+          seen.add(item);
+          parsed.push(item);
+        }
+      }
+      nextDisabled = parsed;
+    }
+
+    const nextDisabledSet = new Set<GameId>(nextDisabled);
+
+    if (payload.featuredGameIds !== undefined) {
+      if (!Array.isArray(payload.featuredGameIds)) {
+        return { ok: false, status: 400, error: 'featuredGameIds must be an array.' };
+      }
+      const seen = new Set<GameId>();
+      const parsed: GameId[] = [];
+      for (const item of payload.featuredGameIds) {
+        if (typeof item !== 'string' || !isValidGameId(item)) {
+          return { ok: false, status: 400, error: `Unknown game ID in featuredGameIds.` };
+        }
+        if (!seen.has(item) && !nextDisabledSet.has(item)) {
+          seen.add(item);
+          parsed.push(item);
+        }
+      }
+      if (parsed.length > MAX_FEATURED_GAMES) {
+        return {
+          ok: false,
+          status: 400,
+          error: `At most ${MAX_FEATURED_GAMES} games can be featured.`,
+        };
+      }
+      nextFeatured = parsed;
+    } else {
+      // Disabling a featured game automatically un-features it
+      nextFeatured = nextFeatured.filter((id) => !nextDisabledSet.has(id));
+    }
+
+    this.disabledGameIds = nextDisabled;
+    this.disabledGameIdSet = nextDisabledSet;
+    this.featuredGameIds = nextFeatured;
+
+    this.appendAudit(
+      'game-library-changed',
+      `Updated game library (${nextDisabled.length} disabled, ${nextFeatured.length} featured)`,
+      `更新了游戏库（已禁用 ${nextDisabled.length} 款，精选 ${nextFeatured.length} 款）`,
+      true
+    );
+
+    return {
+      ok: true,
+      config: this.getPlatformConfig(),
+    };
+  }
+
+  public updatePlatformDefaults(
+    token: string | null | undefined,
+    payload: {
+      botDifficulty?: unknown;
+      roomMode?: unknown;
+      mutatorsAllowed?: unknown;
+      frenzyAllowed?: unknown;
+    }
+  ):
+    | { ok: true; defaults: PlatformDefaults; config: PlatformConfig }
+    | { ok: false; status: number; error: string } {
+    const session = this.verifyOwnerAdminToken(token);
+    if (!session) {
+      return { ok: false, status: 403, error: 'Master authorization required.' };
+    }
+
+    const next: PlatformDefaults = { ...this.platformDefaults };
+
+    if (payload.botDifficulty !== undefined) {
+      if (payload.botDifficulty !== 'chill' && payload.botDifficulty !== 'spicy') {
+        return { ok: false, status: 400, error: "botDifficulty must be 'chill' or 'spicy'." };
+      }
+      next.botDifficulty = payload.botDifficulty;
+    }
+
+    if (payload.roomMode !== undefined) {
+      if (payload.roomMode !== 'pocket' && payload.roomMode !== 'tv' && payload.roomMode !== null) {
+        return { ok: false, status: 400, error: "roomMode must be 'pocket', 'tv', or null." };
+      }
+      next.roomMode = payload.roomMode;
+    }
+
+    if (payload.mutatorsAllowed !== undefined) {
+      if (typeof payload.mutatorsAllowed !== 'boolean') {
+        return { ok: false, status: 400, error: 'mutatorsAllowed must be a boolean.' };
+      }
+      next.mutatorsAllowed = payload.mutatorsAllowed;
+    }
+
+    if (payload.frenzyAllowed !== undefined) {
+      if (typeof payload.frenzyAllowed !== 'boolean') {
+        return { ok: false, status: 400, error: 'frenzyAllowed must be a boolean.' };
+      }
+      next.frenzyAllowed = payload.frenzyAllowed;
+    }
+
+    this.platformDefaults = next;
+
+    const modeEn =
+      next.roomMode === 'pocket' ? 'Pocket' : next.roomMode === 'tv' ? 'TV' : 'No preference';
+    const modeZh =
+      next.roomMode === 'pocket' ? '口袋模式' : next.roomMode === 'tv' ? 'TV 大屏' : '不指定';
+    const botEn = next.botDifficulty === 'spicy' ? 'Spicy' : 'Chill';
+    const botZh = next.botDifficulty === 'spicy' ? '高燃' : '轻松';
+
+    this.appendAudit(
+      'defaults-changed',
+      `Updated room defaults: Bots ${botEn}, Mode ${modeEn}, Mutators ${next.mutatorsAllowed ? 'On' : 'Off'}, Frenzy ${next.frenzyAllowed ? 'On' : 'Off'}`,
+      `更新了默认房间配置：AI ${botZh}、模式 ${modeZh}、混沌词条${next.mutatorsAllowed ? '开启' : '关闭'}、狂热模式${next.frenzyAllowed ? '开启' : '关闭'}`,
+      true
+    );
+
+    return {
+      ok: true,
+      defaults: this.getPlatformDefaults(),
+      config: this.getPlatformConfig(),
+    };
+  }
+
+  public getAuditLog(
+    token: string | null | undefined
+  ):
+    | { ok: true; entries: OwnerAuditEntry[]; failedAttempts24h: number }
+    | { ok: false; status: number; error: string } {
+    const session = this.verifyOwnerAdminToken(token);
+    if (!session) {
+      return { ok: false, status: 403, error: 'Master authorization required.' };
+    }
+    const cutoff = Date.now() - AUDIT_24H_MS;
+    const failedAttempts24h = this.auditLog.filter(
+      (entry) => entry.kind === 'pin-verify-failed' && entry.timestamp >= cutoff
+    ).length;
+    const entries = [...this.auditLog].reverse();
+    return {
+      ok: true,
+      entries,
+      failedAttempts24h,
+    };
+  }
+
   public setPublicAccess(
     token: string | null | undefined,
     open: boolean
   ):
     | { ok: true; publicAccessOpen: boolean; lastLockedAt: number }
     | { ok: false; status: number; error: string } {
-    const session = this.verifyToken(token);
-    if (!session || session.role !== 'master') {
+    const session = this.verifyOwnerAdminToken(token);
+    if (!session) {
       return { ok: false, status: 403, error: 'Master authorization required.' };
     }
     if (typeof open !== 'boolean') {
@@ -180,7 +550,16 @@ class HostAuthService {
     if (!open) {
       this.lastLockedAt = Date.now();
     }
-    this.persistMasterHash();
+    this.appendAudit(
+      open ? 'platform-unlocked' : 'platform-locked',
+      open
+        ? 'Unlocked platform — anyone can host rooms without a pass'
+        : 'Locked platform — Master PIN or Guest Pass required to host',
+      open
+        ? '已开放平台——所有人可直接开房，无需通行证'
+        : '已锁定平台——开房需要主密码或访客通行证',
+      true
+    );
     return {
       ok: true,
       publicAccessOpen: this.publicAccessOpen,
@@ -224,7 +603,6 @@ class HostAuthService {
 
   private checkRateLimit(clientKey: string): { allowed: boolean; retryAfterSec: number } {
     const now = Date.now();
-    // Prune expired buckets occasionally
     if (this.rateLimits.size > 500) {
       for (const [k, b] of this.rateLimits.entries()) {
         if (b.resetAt <= now) this.rateLimits.delete(k);
@@ -311,8 +689,8 @@ class HostAuthService {
     token: string | null | undefined,
     newRawPin: string
   ): { ok: true } | { ok: false; status: number; error: string } {
-    const session = this.verifyToken(token);
-    if (!session || session.role !== 'master') {
+    const session = this.verifyOwnerAdminToken(token);
+    if (!session) {
       return { ok: false, status: 403, error: 'Master authorization required.' };
     }
     const pin = typeof newRawPin === 'string' ? newRawPin.trim() : '';
@@ -323,8 +701,26 @@ class HostAuthService {
     const hashHex = crypto.scryptSync(pin, salt, 64).toString('hex');
     const nextRecord: MasterPinHashRecord = { salt, hashHex, updatedAt: Date.now() };
     this.activeMasterHash = nextRecord;
+    this.appendAudit(
+      'pin-changed',
+      'Owner Master PIN was changed',
+      '管理员主密码已更新',
+      false
+    );
     this.persistMasterHash(nextRecord);
     return { ok: true };
+  }
+
+  private recordFailedPinAttemptAudit(scope: HostSessionScope): void {
+    // CRITICAL: Never log the attempted PIN or code itself — only the scope attempted.
+    const scopeEn = scope === 'owner-admin' ? 'Owner Settings' : 'Room Host Unlock';
+    const scopeZh = scope === 'owner-admin' ? '管理员设置' : '开房解锁';
+    this.appendAudit(
+      'pin-verify-failed',
+      `Failed PIN verification attempt (scope: ${scopeEn})`,
+      `密码验证失败（范围：${scopeZh}）`,
+      true
+    );
   }
 
   public verifyCode(
@@ -390,6 +786,7 @@ class HostAuthService {
 
     if (requireMaster) {
       this.recordFailure(clientKey);
+      this.recordFailedPinAttemptAudit(scope);
       return {
         ok: false,
         status: 401,
@@ -406,19 +803,20 @@ class HostAuthService {
         if (!this.timingSafeEqualStr(candidateHash, pass.codeHash)) continue;
         if (pass.revoked) {
           this.recordFailure(clientKey);
+          this.recordFailedPinAttemptAudit(scope);
           return { ok: false, status: 401, error: 'This Guest Pass has been revoked.' };
         }
         if (now > pass.expiresAt) {
           this.recordFailure(clientKey);
+          this.recordFailedPinAttemptAudit(scope);
           return { ok: false, status: 401, error: 'This Guest Pass has expired.' };
         }
         if (pass.mode === 'single-use' && (pass.usesRemaining ?? 0) <= 0) {
           this.recordFailure(clientKey);
+          this.recordFailedPinAttemptAudit(scope);
           return { ok: false, status: 401, error: 'This 1-time Guest Pass has already been used.' };
         }
 
-        // Consume single-use verification slot immediately so another friend cannot reuse the same code,
-        // while granting the bearer token a single room-creation allowance until used or expired.
         if (pass.mode === 'single-use') {
           pass.usesRemaining = 0;
           pass.usedAt = now;
@@ -450,6 +848,7 @@ class HostAuthService {
     }
 
     this.recordFailure(clientKey);
+    this.recordFailedPinAttemptAudit(scope);
     return {
       ok: false,
       status: 401,
@@ -509,8 +908,8 @@ class HostAuthService {
     token: string | null | undefined,
     opts: { label?: string; mode?: GuestPassMode; hours?: number }
   ): { ok: true; pass: GuestPassSummary; code: string } | { ok: false; status: number; error: string } {
-    const session = this.verifyToken(token);
-    if (!session || session.role !== 'master') {
+    const session = this.verifyOwnerAdminToken(token);
+    if (!session) {
       return { ok: false, status: 403, error: 'Master PIN sign-in required to create Guest Passes.' };
     }
 
@@ -548,6 +947,12 @@ class HostAuthService {
     };
 
     this.guestPasses.set(id, stored);
+    this.appendAudit(
+      'pass-minted',
+      `Created Guest Pass "${cleanLabel}" (${mode === 'single-use' ? '1-time' : `${allowedHours}h`})`,
+      `生成了访客通行证「${cleanLabel}」（${mode === 'single-use' ? '单次' : `${allowedHours}小时`}）`,
+      true
+    );
     const { codeHash: _ignored, ...summary } = stored;
     return { ok: true, pass: summary, code };
   }
@@ -563,8 +968,8 @@ class HostAuthService {
         lastLockedAt: number;
       }
     | { ok: false; status: number; error: string } {
-    const session = this.verifyToken(token);
-    if (!session || session.role !== 'master') {
+    const session = this.verifyOwnerAdminToken(token);
+    if (!session) {
       return { ok: false, status: 403, error: 'Master authorization required.' };
     }
     this.pruneOldPasses();
@@ -584,8 +989,8 @@ class HostAuthService {
     token: string | null | undefined,
     passId: string
   ): { ok: true } | { ok: false; status: number; error: string } {
-    const session = this.verifyToken(token);
-    if (!session || session.role !== 'master') {
+    const session = this.verifyOwnerAdminToken(token);
+    if (!session) {
       return { ok: false, status: 403, error: 'Master authorization required.' };
     }
     const pass = this.guestPasses.get(passId);
@@ -594,6 +999,12 @@ class HostAuthService {
     }
     pass.revoked = true;
     this.revokedPassIds.add(passId);
+    this.appendAudit(
+      'pass-revoked',
+      `Revoked Guest Pass "${pass.label}"`,
+      `撤销了访客通行证「${pass.label}」`,
+      true
+    );
     return { ok: true };
   }
 

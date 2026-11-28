@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { GameId } from '../shared/types';
 import { useLanguage } from '../lib/i18n';
+import { usePlatformConfig } from '../lib/hostAuth';
 import {
   answerRuleQuestion,
   buildWelcomeReply,
@@ -124,6 +125,11 @@ export function RuleChatbotDrawer({
   onSelectGame,
 }: RuleChatbotDrawerProps) {
   const { lang, t } = useLanguage();
+  const platformConfig = usePlatformConfig();
+  const disabledGameIdSet = useMemo(
+    () => new Set<GameId>(platformConfig.disabledGameIds),
+    [platformConfig.disabledGameIds]
+  );
   const prefersReducedMotion = useReducedMotion();
   const reduced = Boolean(prefersReducedMotion);
 
@@ -136,7 +142,7 @@ export function RuleChatbotDrawer({
     partySize: roomPlayerCount != null && roomPlayerCount > 0 ? roomPlayerCount : null,
   }));
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    const welcome = buildWelcomeReply(activeGameId, lang);
+    const welcome = buildWelcomeReply(activeGameId, lang, disabledGameIdSet);
     return [{ id: 'welcome_0', sender: 'bot', text: welcome.text, reply: welcome }];
   });
   const [isTyping, setIsTyping] = useState(false);
@@ -214,7 +220,7 @@ export function RuleChatbotDrawer({
         lastIntent: null,
         partySize: roomPlayerCount != null && roomPlayerCount > 0 ? roomPlayerCount : null,
       });
-      const welcome = buildWelcomeReply(nextFocus, lang);
+      const welcome = buildWelcomeReply(nextFocus, lang, disabledGameIdSet);
       seenMsgIdsRef.current.clear();
       msgSeqRef.current += 1;
       setMessages([
@@ -226,7 +232,7 @@ export function RuleChatbotDrawer({
         },
       ]);
     }
-  }, [activeGameId, lang, focusedGameId, roomPlayerCount]);
+  }, [activeGameId, lang, focusedGameId, roomPlayerCount, disabledGameIdSet]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -243,7 +249,10 @@ export function RuleChatbotDrawer({
     return () => clearTimeout(timer);
   }, [messages, isTyping, isOpen, reduced]);
 
-  const allGames = useMemo(() => getAllSearchableGames(lang), [lang]);
+  const allGames = useMemo(
+    () => getAllSearchableGames(lang, disabledGameIdSet),
+    [lang, disabledGameIdSet]
+  );
   const filteredGames = useMemo(() => {
     const q = pickerSearch.trim().toLowerCase();
     if (!q) return allGames;
@@ -258,6 +267,7 @@ export function RuleChatbotDrawer({
   const botOptions = {
     canSelectGame: Boolean(onSelectGame),
     roomPlayerCount: roomPlayerCount ?? null,
+    disabledGameIds: disabledGameIdSet,
   };
 
   const appendExchange = (userText: string, reply: RuleBotReply) => {
@@ -344,7 +354,7 @@ export function RuleChatbotDrawer({
       lastIntent: 'greeting',
       partySize: session.partySize ?? (roomPlayerCount != null && roomPlayerCount > 0 ? roomPlayerCount : null),
     });
-    const welcome = buildWelcomeReply(activeGameId, lang);
+    const welcome = buildWelcomeReply(activeGameId, lang, disabledGameIdSet);
     appendExchange(t('Main Menu', '返回主菜单'), welcome);
   };
 
@@ -354,7 +364,7 @@ export function RuleChatbotDrawer({
     setSession({});
     setPickerOpen(false);
     setPickerSearch('');
-    const welcome = buildWelcomeReply(activeGameId, lang);
+    const welcome = buildWelcomeReply(activeGameId, lang, disabledGameIdSet);
     seenMsgIdsRef.current.clear();
     msgSeqRef.current += 1;
     setMessages([

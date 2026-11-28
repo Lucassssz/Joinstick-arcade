@@ -39,6 +39,7 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  applyGameLibraryConfig,
   BOARD_GAME_IDS,
   CARD_GAME_IDS,
   filterGamesByPlayerMode,
@@ -105,6 +106,7 @@ import {
   getOwnerAdminSession,
   getPublicAccessOpen,
   setPublicAccessOpenLocally,
+  usePlatformConfig,
 } from '../lib/hostAuth';
 
 interface HostMonitorProps {
@@ -144,6 +146,15 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
   const { lang, t } = useLanguage();
   const langRef = useRef(lang);
   langRef.current = lang;
+  const platformConfig = usePlatformConfig();
+  const disabledGameIdSet = useMemo(
+    () => new Set<GameId>(platformConfig.disabledGameIds),
+    [platformConfig.disabledGameIds]
+  );
+  const featuredGameIdSet = useMemo(
+    () => new Set<GameId>(platformConfig.featuredGameIds),
+    [platformConfig.featuredGameIds]
+  );
   const syncStore = useMemo(() => createRoomSyncStore(), []);
   const syncState = useRoomSyncSnapshot(syncStore);
   const wsConnected = syncState.wsConnected;
@@ -893,6 +904,12 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
               ? `真实手机优先于测试手柄 — 房主遥控权已移交给 ${slotTag}！`
               : `Real phone prioritized over Test Controller — remote control passed to ${slotTag}!`
           );
+        } else if (transfer?.reason === 'owner') {
+          showBannerToast(
+            lang === 'zh'
+              ? `平台管理员已将房主遥控权移交给 ${slotTag}！现在由 TA 的手机遥控大屏。`
+              : `Platform owner transferred Host control to ${slotTag}! Their phone is now the TV Remote.`
+          );
         } else {
           showBannerToast(
             lang === 'zh'
@@ -924,7 +941,11 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
     if (room?.status !== 'LOBBY') {
       return;
     }
-    const list = filterGamesByPlayerMode(room.lobbyFilter);
+    const list = applyGameLibraryConfig(
+      filterGamesByPlayerMode(room.lobbyFilter),
+      disabledGameIdSet,
+      platformConfig.featuredGameIds
+    );
     if (list.length === 0) return;
 
     const currentIdx = Math.max(
@@ -953,7 +974,13 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
       void preloadDemoClip(neighbor.id);
       void preloadRuleClips(neighbor.id);
     }
-  }, [room?.status, room?.lobbyFilter, room?.selectedGameId]);
+  }, [
+    room?.status,
+    room?.lobbyFilter,
+    room?.selectedGameId,
+    disabledGameIdSet,
+    platformConfig.featuredGameIds,
+  ]);
 
   // Auto-scroll the horizontal filter bar so the remote-focused or active filter tab is always centered in view
   useEffect(() => {
@@ -997,7 +1024,11 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
       const targetTag = (e.target as HTMLElement | null)?.tagName;
       if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') return;
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-      const list = filterGamesByPlayerMode(room.lobbyFilter);
+      const list = applyGameLibraryConfig(
+        filterGamesByPlayerMode(room.lobbyFilter),
+        disabledGameIdSet,
+        platformConfig.featuredGameIds
+      );
       if (list.length <= 1) return;
       e.preventDefault();
       const curIdx = Math.max(
@@ -1022,6 +1053,8 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
     room?.players,
     chaosWheelOpen,
     closeConfirmOpen,
+    disabledGameIdSet,
+    platformConfig.featuredGameIds,
   ]);
 
   // Report live responsive CSS Grid column counts for the bottom action dock
@@ -2138,7 +2171,11 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
   // VIEW A2: FULLSCREEN TV GAME ROOM (Controlled Exclusively by Host's Remote!)
   // =========================================================================
   if (room.status === 'LOBBY') {
-    const baseFilterGames = filterGamesByPlayerMode(room.lobbyFilter);
+    const baseFilterGames = applyGameLibraryConfig(
+      filterGamesByPlayerMode(room.lobbyFilter),
+      disabledGameIdSet,
+      platformConfig.featuredGameIds
+    );
     const trimmedSearch = lobbySearchQuery.trim().toLowerCase();
     const matchedGames = baseFilterGames
       .map((raw) => ({ raw, loc: getLocalizedGameMeta(raw, lang) }))
@@ -2159,10 +2196,7 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
           .includes(trimmedSearch);
       })
       .map((item) => item.loc);
-    const visibleGames =
-      matchedGames.length > 0
-        ? matchedGames
-        : baseFilterGames.map((g) => getLocalizedGameMeta(g, lang));
+    const visibleGames = trimmedSearch.length > 0 ? matchedGames : baseFilterGames.map((g) => getLocalizedGameMeta(g, lang));
     const searchHadNoMatches = trimmedSearch.length > 0 && matchedGames.length === 0;
     const focus = room.remoteFocus;
     const activeSettingOpt =
@@ -2351,7 +2385,11 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
                   {PLAYER_FILTER_OPTIONS.map((opt, idx) => {
                     const isActiveFilter = room.lobbyFilter === opt.id;
                     const isRemoteFocused = focus.zone === 'filter' && focus.index === idx;
-                    const count = filterGamesByPlayerMode(opt.id).length;
+                    const count = applyGameLibraryConfig(
+                      filterGamesByPlayerMode(opt.id),
+                      disabledGameIdSet,
+                      platformConfig.featuredGameIds
+                    ).length;
                     return (
                       <button
                         key={opt.id}
@@ -2478,11 +2516,54 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
             {/* Single-Card 3D Flip Game Selector (1 game card at a time; Left/Right flips to prev/next) */}
             {(() => {
               const totalVisible = visibleGames.length;
+              if (totalVisible === 0) {
+                return (
+                  <div className="flex-1 min-h-0 w-full flex flex-col items-center justify-center p-6">
+                    <div className="max-w-md w-full rounded-3xl bg-[#1A1E26] border border-[#2B3345] p-8 text-center space-y-3">
+                      <Gamepad2 className="w-10 h-10 text-[#6B7280] mx-auto" />
+                      <h3 className="font-display text-lg font-extrabold text-white">
+                        {searchHadNoMatches
+                          ? t('No matching games found', '没有找到匹配的游戏')
+                          : t('No games available in this category', '当前分类暂无可用游戏')}
+                      </h3>
+                      <p className="text-xs text-[#9CA3AF]">
+                        {searchHadNoMatches
+                          ? t('Try a different search keyword or clear the search.', '请尝试其他关键词或清除搜索。')
+                          : t('Switch to another category to browse enabled games.', '请切换至其他分类浏览已开放的游戏。')}
+                      </p>
+                      <div className="flex items-center justify-center gap-2 pt-1">
+                        {searchHadNoMatches && (
+                          <button
+                            type="button"
+                            onClick={() => setLobbySearchQuery('')}
+                            className="h-9 px-4 rounded-xl bg-[#242A36] hover:bg-[#2F3747] text-xs font-bold text-white cursor-pointer"
+                          >
+                            {t('Clear Search', '清除搜索')}
+                          </button>
+                        )}
+                        {room.lobbyFilter !== 'all' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              guardHostOnlyClick(() =>
+                                wsRef.current?.send({ type: 'lobby:filter', filter: 'all' })
+                              )
+                            }
+                            className="h-9 px-4 rounded-xl bg-[#FF4D2E] hover:bg-[#FF6145] text-xs font-extrabold text-white cursor-pointer"
+                          >
+                            {t('Show All Games', '显示全部游戏')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
               const currentIdx = Math.max(
                 0,
                 visibleGames.findIndex((g) => g.id === room.selectedGameId)
               );
-              const activeCardGame = visibleGames[currentIdx] ?? selectedGame;
+              const activeCardGame = visibleGames[currentIdx] ?? visibleGames[0];
               const prevCardGame =
                 totalVisible > 1
                   ? visibleGames[(currentIdx - 1 + totalVisible) % totalVisible]
@@ -2655,18 +2736,25 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
                               className="w-full h-full object-cover"
                             />
 
-                            {/* Genre Label Top-Left */}
-                            <span
-                              className={`pointer-events-none absolute top-2.5 left-2.5 z-10 px-2.5 py-0.5 rounded-lg font-mono text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider shadow-md ${
-                                activeGenre === 'board'
-                                  ? 'bg-[#A855F7]/92 text-white'
-                                  : activeGenre === 'card'
-                                  ? 'bg-[#10D98B]/92 text-[#071710]'
-                                  : 'bg-[#101217]/88 text-[#00C2FF] border border-[#00C2FF]/45'
-                              }`}
-                            >
-                              {getLocalizedFilterLabel(activeGenre, lang, true)}
-                            </span>
+                            {/* Genre & Featured Label Top-Left */}
+                            <div className="pointer-events-none absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5">
+                              <span
+                                className={`px-2.5 py-0.5 rounded-lg font-mono text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider shadow-md ${
+                                  activeGenre === 'board'
+                                    ? 'bg-[#A855F7]/92 text-white'
+                                    : activeGenre === 'card'
+                                    ? 'bg-[#10D98B]/92 text-[#071710]'
+                                    : 'bg-[#101217]/88 text-[#00C2FF] border border-[#00C2FF]/45'
+                                }`}
+                              >
+                                {getLocalizedFilterLabel(activeGenre, lang, true)}
+                              </span>
+                              {featuredGameIdSet.has(activeCardGame.id) && (
+                                <span className="px-2 py-0.5 rounded-lg bg-[#FFB800] text-[#14120B] font-mono text-[10px] sm:text-[11px] font-black uppercase tracking-wide shadow-md">
+                                  ★ {t('Featured', '精选')}
+                                </span>
+                              )}
+                            </div>
 
                             {/* Deck Position Counter & TV OK Badge Top-Right */}
                             <div className="pointer-events-none absolute top-2.5 right-2.5 z-10 flex items-center gap-1.5">
@@ -3096,15 +3184,24 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
             <button
               type="button"
               onClick={() => guardHostOnlyClick(() => setChaosWheelOpen(true))}
+              title={
+                room.mutatorsAllowed === false
+                  ? t('Chaos Mutators disabled for this room', '本房间已禁用混沌规则')
+                  : t('Open Chaos Wheel', '打开混沌轮盘')
+              }
               className={`h-11 sm:h-12 px-3 rounded-xl font-bold text-xs inline-flex items-center justify-center gap-1.5 border-2 transition-all whitespace-nowrap ${
-                focus.zone === 'actions' && focus.index === 2
+                room.mutatorsAllowed === false
+                  ? 'bg-[#171B24] text-[#6B7280] border-[#242A36] opacity-65'
+                  : focus.zone === 'actions' && focus.index === 2
                   ? `bg-[#242A36] text-white ${tvFocusRing}`
                   : room.activeMutator !== 'normal'
                   ? 'bg-[#1E232D] text-white'
                   : 'bg-[#1E232D] text-[#D1D5DB] border-[#2F3747]'
               } ${isScreenRemoteLocked ? 'cursor-default' : 'cursor-pointer'}`}
               style={
-                focus.zone === 'actions' && focus.index === 2
+                room.mutatorsAllowed === false
+                  ? undefined
+                  : focus.zone === 'actions' && focus.index === 2
                   ? undefined
                   : room.activeMutator !== 'normal'
                   ? { borderColor: activeMutatorSpec.accentHex }
@@ -3113,17 +3210,19 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
             >
               <Dices
                 className="w-4 h-4 shrink-0"
-                style={{ color: activeMutatorSpec.accentHex }}
+                style={{ color: room.mutatorsAllowed === false ? '#6B7280' : activeMutatorSpec.accentHex }}
               />
               <span
                 className="truncate"
                 style={
-                  room.activeMutator !== 'normal'
+                  room.mutatorsAllowed !== false && room.activeMutator !== 'normal'
                     ? { color: activeMutatorSpec.accentHex }
                     : undefined
                 }
               >
-                {room.activeMutator === 'normal'
+                {room.mutatorsAllowed === false
+                  ? t('Chaos Off', '混沌已关闭')
+                  : room.activeMutator === 'normal'
                   ? t('Chaos Wheel', '混沌轮盘')
                   : lang === 'zh'
                   ? activeMutatorSpec.shortTagZh
@@ -3212,6 +3311,7 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
           spinSeq={room.mutatorSpinSeq}
           remoteLocked={isScreenRemoteLocked}
           hostName={activeHostPlayer?.name}
+          mutatorsAllowed={room.mutatorsAllowed !== false}
           onSpin={() => guardHostOnlyClick(handleSpinMutator)}
           onSelectMutator={(id) => guardHostOnlyClick(() => handleSetMutator(id))}
           onClose={() => {

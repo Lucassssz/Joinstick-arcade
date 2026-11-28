@@ -79,6 +79,7 @@ import {
 } from '../shared/padProfiles';
 import { AvatarPickerGrid, PlayerAvatar } from './PlayerAvatar';
 import {
+  applyGameLibraryConfig,
   CARD_GAME_IDS,
   filterGamesByPlayerMode,
   getGameMeta,
@@ -124,6 +125,7 @@ import {
   getPublicAccessOpen,
   setPublicAccessOpenLocally,
   useHostAuthSession,
+  usePlatformConfig,
   usePublicAccessOpen,
   verifyHostCode,
 } from '../lib/hostAuth';
@@ -690,6 +692,11 @@ export function PhoneController({
   );
   const hostSession = useHostAuthSession();
   const publicAccessOpen = usePublicAccessOpen();
+  const platformConfig = usePlatformConfig();
+  const disabledGameIdSet = useMemo(
+    () => new Set<GameId>(platformConfig.disabledGameIds),
+    [platformConfig.disabledGameIds]
+  );
   const pocketPinUnlocked = Boolean(hostSession?.token) || publicAccessOpen;
   const [pocketPinInput, setPocketPinInput] = useState('');
   const [pocketPinSubmitting, setPocketPinSubmitting] = useState(false);
@@ -1518,7 +1525,7 @@ export function PhoneController({
     const wasHost = prevIsHostRef.current;
     prevIsHostRef.current = isHostNow;
 
-    if (!wasHost && isHostNow && room && room.status !== 'SETUP') {
+    if (!wasHost && isHostNow && room && (room.status !== 'SETUP' || room.hostTransfer?.reason === 'owner')) {
       const transfer =
         room.hostTransfer && room.hostTransfer.toPlayerId === joinedPlayerId
           ? room.hostTransfer
@@ -1545,6 +1552,11 @@ export function PhoneController({
           lang === 'zh'
             ? '你已成为新房主！（真实手机优先于测试手柄接管大屏遥控器）'
             : 'You are now the Room Host! (Real phone prioritized over Test Controller)';
+      } else if (transfer?.reason === 'owner') {
+        message =
+          lang === 'zh'
+            ? '平台管理员已将房主遥控权移交给你！'
+            : 'The platform owner transferred Room Host control to you!';
       } else if (transfer?.reason === 'manual' && fromName) {
         message =
           lang === 'zh'
@@ -3198,13 +3210,17 @@ export function PhoneController({
       };
     }
     if (focus.zone === 'games') {
-      const list = filterGamesByPlayerMode(room.lobbyFilter);
+      const list = applyGameLibraryConfig(
+        filterGamesByPlayerMode(room.lobbyFilter),
+        disabledGameIdSet,
+        platformConfig.featuredGameIds
+      );
       const rawGame = list[focus.index];
       const focusedGame = rawGame ? getLocalizedGameMeta(rawGame, lang) : gameMeta;
       return {
         kicker: t(
-          `Game ${focus.index + 1}/${list.length} · Press OK to Open`,
-          `游戏 ${focus.index + 1}/${list.length} · 按 OK 进入`
+          `Game ${list.length > 0 ? focus.index + 1 : 0}/${list.length} · Press OK to Open`,
+          `游戏 ${list.length > 0 ? focus.index + 1 : 0}/${list.length} · 按 OK 进入`
         ),
         title: focusedGame.name,
       };

@@ -133,20 +133,126 @@ async function startServer() {
     res.json(result);
   });
 
+  app.get('/api/host-auth/platform-config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const config = hostAuth.getPlatformConfig();
+    res.json({
+      disabledGameIds: config.disabledGameIds,
+      featuredGameIds: config.featuredGameIds,
+      defaults: config.defaults,
+    });
+  });
+
+  app.put('/api/host-auth/games', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = hostAuth.updateGameLibrary(extractBearer(req), {
+      disabledGameIds: req.body?.disabledGameIds,
+      featuredGameIds: req.body?.featuredGameIds,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result.config);
+  });
+
+  app.put('/api/host-auth/defaults', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = hostAuth.updatePlatformDefaults(extractBearer(req), {
+      botDifficulty: req.body?.botDifficulty,
+      roomMode: req.body?.roomMode,
+      mutatorsAllowed: req.body?.mutatorsAllowed,
+      frenzyAllowed: req.body?.frenzyAllowed,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get('/api/host-auth/audit', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = hostAuth.getAuditLog(extractBearer(req));
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({
+      entries: result.entries,
+      failedAttempts24h: result.failedAttempts24h,
+    });
+  });
+
   app.get('/api/owner/rooms', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const session = hostAuth.verifyToken(extractBearer(req));
-    if (!session || session.role !== 'master') {
+    const session = hostAuth.verifyOwnerAdminToken(extractBearer(req));
+    if (!session) {
       res.status(403).json({ error: 'Master authorization required.' });
       return;
     }
     res.json(roomManager.getOwnerDashboardSnapshot());
   });
 
+  app.post('/api/owner/rooms/:code/force-end', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const session = hostAuth.verifyOwnerAdminToken(extractBearer(req));
+    if (!session) {
+      res.status(403).json({ error: 'Master authorization required.' });
+      return;
+    }
+    const rawCode = typeof req.params.code === 'string' ? req.params.code.trim().toUpperCase() : '';
+    if (!/^[A-Z0-9]{4,8}$/.test(rawCode)) {
+      res.status(400).json({ error: 'Invalid room code.' });
+      return;
+    }
+    const result = roomManager.forceEndMatchByOwner(rawCode);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    hostAuth.recordOwnerAudit(
+      'force-end-match',
+      `Force-ended match in room ${result.code} (${result.gameName} → ${result.nextStatus})`,
+      `强制结束了房间 ${result.code} 的对局（${result.gameName} → ${result.nextStatus === 'RESULTS' ? '结算' : '大厅'}）`
+    );
+    res.json(result);
+  });
+
+  app.post('/api/owner/rooms/:code/transfer-host', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const session = hostAuth.verifyOwnerAdminToken(extractBearer(req));
+    if (!session) {
+      res.status(403).json({ error: 'Master authorization required.' });
+      return;
+    }
+    const rawCode = typeof req.params.code === 'string' ? req.params.code.trim().toUpperCase() : '';
+    if (!/^[A-Z0-9]{4,8}$/.test(rawCode)) {
+      res.status(400).json({ error: 'Invalid room code.' });
+      return;
+    }
+    const playerId = typeof req.body?.playerId === 'string' ? req.body.playerId.trim() : '';
+    if (!playerId || playerId.length > 128) {
+      res.status(400).json({ error: 'Invalid target player ID.' });
+      return;
+    }
+    const result = roomManager.transferHostByOwner(rawCode, playerId);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    hostAuth.recordOwnerAudit(
+      'host-transferred',
+      `Transferred host in room ${result.code} to ${result.toPlayerName}`,
+      `已将房间 ${result.code} 的房主移交给 ${result.toPlayerName}`
+    );
+    res.json(result);
+  });
+
   app.delete('/api/owner/rooms/:code', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const session = hostAuth.verifyToken(extractBearer(req));
-    if (!session || session.role !== 'master') {
+    const session = hostAuth.verifyOwnerAdminToken(extractBearer(req));
+    if (!session) {
       res.status(403).json({ error: 'Master authorization required.' });
       return;
     }
@@ -160,6 +266,11 @@ async function startServer() {
       res.status(404).json({ error: 'Active room not found.' });
       return;
     }
+    hostAuth.recordOwnerAudit(
+      'room-closed',
+      `Closed room ${rawCode}`,
+      `手动关闭了房间 ${rawCode}`
+    );
     res.json({ ok: true, code: rawCode });
   });
 
