@@ -1,7 +1,7 @@
 import type { BotDifficulty } from './types.ts';
 
 /**
- * Single source of truth for JoinStick Arcade bot cognition.
+ * Single source of truth for Cloostick Arcade bot cognition.
  *
  * UNIVERSAL FAIRNESS RULE:
  * Bot difficulty NEVER modifies player movement speed, weapon cooldowns,

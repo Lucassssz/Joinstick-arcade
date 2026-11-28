@@ -2828,7 +2828,7 @@ export function PhoneController({
                 {t('Back', '返回')}
               </button>
             ) : (
-              <span className="font-display font-bold text-lg">{t('JoinStick Arcade', 'JoinStick 街机派对')}</span>
+              <span className="font-display font-bold text-lg">{t('Cloostick Arcade', 'Cloostick 街机派对')}</span>
             )}
             <div className="flex items-center gap-2.5">
               <LanguageToggle compact />

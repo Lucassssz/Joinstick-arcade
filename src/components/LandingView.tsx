@@ -626,7 +626,7 @@ export function LandingView({
             <div className="w-8 h-8 shrink-0 rounded-xl bg-gradient-to-br from-[#FF4D2E] to-[#00C2FF] flex items-center justify-center text-white shadow-[0_0_15px_rgba(255,77,46,0.3)]">
               <Gamepad2 className="w-4 h-4 shrink-0" />
             </div>
-            <span className="truncate">{t('JoinStick Arcade', 'JoinStick 街机派对')}</span>
+            <span className="truncate">{t('Cloostick Arcade', 'Cloostick 街机派对')}</span>
           </motion.a>
 
           <motion.div
@@ -1233,15 +1233,15 @@ export function LandingView({
                   <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-8 text-center bg-gradient-to-br from-[#161E2E] to-[#0D1119]">
                     <BookOpen className="w-10 h-10 text-[#00C2FF]" />
                     <span className="text-sm font-semibold text-white">
-                      {t('Interactive JoinStick Arcade Tutorial', 'JoinStick 街机派对全平台教程')}
+                      {t('Interactive Cloostick Arcade Tutorial', 'Cloostick 街机派对全平台教程')}
                     </span>
                   </div>
                 ) : (
                   <img
                     src={tutorialPreviewImg}
                     alt={t(
-                      'Actual JoinStick Game Room lobby screenshot showing 200 games, Ready Check, Chaos Wheel, and 5-Game Cup',
-                      'JoinStick 游戏大厅实机界面截图，展示 200 款游戏、准备确认、混沌转盘与 5 局杯赛'
+                      'Actual Cloostick Game Room lobby screenshot showing 200 games, Ready Check, Chaos Wheel, and 5-Game Cup',
+                      'Cloostick 游戏大厅实机界面截图，展示 200 款游戏、准备确认、混沌转盘与 5 局杯赛'
                     )}
                     loading="lazy"
                     referrerPolicy="no-referrer"
@@ -1325,8 +1325,8 @@ export function LandingView({
           <div className="flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3 text-center sm:text-left">
             <span>
               {t(
-                'JoinStick Arcade · Multi-Device Browser Party Console',
-                'JoinStick 街机派对 · 多设备浏览器聚会游戏主机'
+                'Cloostick Arcade · Multi-Device Browser Party Console',
+                'Cloostick 街机派对 · 多设备浏览器聚会游戏主机'
               )}
             </span>
             <span className="hidden sm:inline text-[#3B4659]">·</span>

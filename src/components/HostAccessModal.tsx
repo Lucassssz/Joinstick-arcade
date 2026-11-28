@@ -677,7 +677,7 @@ export function GuestPassManagerModal({
     const msg =
       targetLang === 'zh'
         ? [
-            `快来一起玩 JoinStick Arcade 街机派对！🎮🔥`,
+            `快来一起玩 Cloostick Arcade 街机派对！🎮🔥`,
             `内置 ${totalGames} 款多人派对、棋盘与卡牌小游戏，无需下载 App，手机扫码秒变无线手柄！`,
             '',
             ...(appUrl ? [`游戏入口：${appUrl}`] : []),
@@ -688,7 +688,7 @@ export function GuestPassManagerModal({
             '支持电视/电脑大屏 + 手机手柄，也支持随时随地纯手机掌机联机，快拉上朋友开局吧！',
           ].join('\n')
         : [
-            `Come play JoinStick Arcade! 🎮🔥`,
+            `Come play Cloostick Arcade! 🎮🔥`,
             `${totalGames} multiplayer party, arcade, board & card games right in your browser — zero downloads, just use your phone as a wireless controller!`,
             '',
             ...(appUrl ? [`Play here: ${appUrl}`] : []),
@@ -749,8 +749,8 @@ export function GuestPassManagerModal({
       targetLang === 'zh'
         ? [
             recipientName
-              ? `嗨 ${recipientName}！这是你的 JoinStick Arcade 访客临时口令，可以用来开房带大家一起玩：`
-              : `嗨！这是你的 JoinStick Arcade 访客临时口令，可以用来开房带大家一起玩：`,
+              ? `嗨 ${recipientName}！这是你的 Cloostick Arcade 访客临时口令，可以用来开房带大家一起玩：`
+              : `嗨！这是你的 Cloostick Arcade 访客临时口令，可以用来开房带大家一起玩：`,
             '',
             `访客口令：${code}`,
             pass.mode === 'single-use'
@@ -764,8 +764,8 @@ export function GuestPassManagerModal({
           ].join('\n')
         : [
             recipientName
-              ? `Hey ${recipientName}! Here is your JoinStick Arcade Guest Pass to host a game room:`
-              : `Hey! Here is your JoinStick Arcade Guest Pass to host a game room:`,
+              ? `Hey ${recipientName}! Here is your Cloostick Arcade Guest Pass to host a game room:`
+              : `Hey! Here is your Cloostick Arcade Guest Pass to host a game room:`,
             '',
             `Guest Pass: ${code}`,
             pass.mode === 'single-use'

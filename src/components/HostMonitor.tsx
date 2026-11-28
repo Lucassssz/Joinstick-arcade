@@ -1395,7 +1395,7 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
   const selectedPadGuide = getPadTutorialGuide(selectedGame.id, lang);
   const joinUrl = getJoinUrl(room.code, lang);
   const displayJoinHost =
-    typeof window !== 'undefined' ? `${window.location.host}` : 'joinstick.arcade';
+    typeof window !== 'undefined' ? `${window.location.host}` : 'cloostick.arcade';
   const humans = room.players.filter((p) => !p.isBot);
   const connectedHumans = humans.filter((p) => p.connected);
   const bots = room.players.filter((p) => p.isBot);
@@ -1581,7 +1581,7 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
                 onClick={handleSecretTitleTap}
                 className="font-display text-sm sm:text-lg font-extrabold text-white truncate select-none"
               >
-                {t('JoinStick Party Stage', 'JoinStick 派对舞台')}
+                {t('Cloostick Party Stage', 'Cloostick 派对舞台')}
               </span>
               <span className="hidden md:inline-flex items-center gap-1.5 text-xs font-semibold text-[#9CA3AF] shrink-0">
                 {!showDisconnectBanner ? (
@@ -2183,7 +2183,7 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
               onClick={handleSecretTitleTap}
               className="font-display text-sm sm:text-lg font-extrabold text-white truncate select-none"
             >
-              {t('JoinStick Game Room', 'JoinStick 游戏厅')}
+              {t('Cloostick Game Room', 'Cloostick 游戏厅')}
             </span>
             <span className="text-[11px] sm:text-xs font-mono text-[#9CA3AF] whitespace-nowrap shrink-0">
               PIN <strong className="text-white">{room.code}</strong> · {room.players.length}/

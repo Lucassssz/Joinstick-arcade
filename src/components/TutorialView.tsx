@@ -271,8 +271,8 @@ export function TutorialView({
   });
   const swipeLastRef = useRef<{ x: number; y: number } | null>(null);
   const [sandboxLog, setSandboxLog] = useState<{ en: string; zh: string }>({
-    en: 'Click any control above to see how JoinStick Arcade reacts in a real match.',
-    zh: '点击上方任意按钮，立即体验 JoinStick 街机派对在真实房间中的即时反馈。',
+    en: 'Click any control above to see how Cloostick Arcade reacts in a real match.',
+    zh: '点击上方任意按钮，立即体验 Cloostick 街机派对在真实房间中的即时反馈。',
   });
   const reactionIdRef = useRef(1);
 
@@ -358,7 +358,7 @@ export function TutorialView({
         tabZh: '创建与加入',
         titleEn: 'Create a Room & Scan QR / Enter PIN',
         titleZh: '创建大屏房间，扫码或输房间码加入',
-        subtitleEn: 'Actual JoinStick Party Stage screen when you open a big-screen room.',
+        subtitleEn: 'Actual Cloostick Party Stage screen when you open a big-screen room.',
         subtitleZh: '点击创建大屏房间后的真实界面，支持二维码、4 位房间码与一键分享链接。',
         shots: [
           {
@@ -366,10 +366,10 @@ export function TutorialView({
             labelEn: 'Room Setup Screen',
             labelZh: '房间创建界面',
             src: shotRoomSetup,
-            altEn: 'JoinStick Party Stage room setup UI showing Game PIN, QR code, Share Invite, Add Robot, Team Mode, and Enter Game Room',
-            altZh: 'JoinStick 房间设置实机截图，显示 4 位房间码、二维码、分享邀请、添加机器人与进入游戏大厅按钮',
-            captionEn: 'Exact Platform UI · JoinStick Party Stage (Game PIN, QR Code, Share Invite & Test Controller)',
-            captionZh: '实机界面截图 · JoinStick 房间准备舞台（4 位房间码、二维码、分享邀请与测试手柄）',
+            altEn: 'Cloostick Party Stage room setup UI showing Game PIN, QR code, Share Invite, Add Robot, Team Mode, and Enter Game Room',
+            altZh: 'Cloostick 房间设置实机截图，显示 4 位房间码、二维码、分享邀请、添加机器人与进入游戏大厅按钮',
+            captionEn: 'Exact Platform UI · Cloostick Party Stage (Game PIN, QR Code, Share Invite & Test Controller)',
+            captionZh: '实机界面截图 · Cloostick 房间准备舞台（4 位房间码、二维码、分享邀请与测试手柄）',
           },
         ],
         steps: [
@@ -377,7 +377,7 @@ export function TutorialView({
             labelEn: 'Click Start Playing → Create Game Room',
             labelZh: '点击首页「立即开玩」→「创建大屏房间」',
             detailEn:
-              'Your browser opens JoinStick Party Stage with a unique 4-letter GAME PIN and scannable QR code on the right.',
+              'Your browser opens Cloostick Party Stage with a unique 4-letter GAME PIN and scannable QR code on the right.',
             detailZh:
               '浏览器会立即生成专属 4 位 GAME PIN 与右侧高清二维码；若平台处于锁定状态，输入房主密码或访客码即可进入。',
           },
@@ -417,8 +417,8 @@ export function TutorialView({
             labelEn: 'Robots & 2 Teams UI',
             labelZh: '机器人与分队界面',
             src: shotRobotsTeams,
-            altEn: 'JoinStick Room Setup UI with 1 human host and 3 Spicy AI robots split into Red and Blue teams',
-            altZh: 'JoinStick 房间设置实机截图：1 名真人房主 + 3 名高能 AI 机器人已分配至红蓝两队',
+            altEn: 'Cloostick Room Setup UI with 1 human host and 3 Spicy AI robots split into Red and Blue teams',
+            altZh: 'Cloostick 房间设置实机截图：1 名真人房主 + 3 名高能 AI 机器人已分配至红蓝两队',
             captionEn: 'Exact Platform UI · + Add Robot, Chill / Arcade / Spicy AI, Team Mode & Shuffle Teams',
             captionZh: '实机界面截图 · 添加机器人、休闲/街机/高能 AI 难度、组队模式与随机洗牌分队',
           },
@@ -461,17 +461,17 @@ export function TutorialView({
         titleEn: `Browse ${totalGamesCount} Games, Chaos Wheel & 5-Game Cup`,
         titleZh: `${totalGamesCount} 款游戏秒切、混沌转盘与 5 局杯赛`,
         subtitleEn: 'Every lobby button visible on one clean TV screen—with live animated game previews.',
-        subtitleZh: '真实 JoinStick 游戏大厅界面：分类筛选、即时搜索、实机预览、准备状态与底部工具栏一览无余。',
+        subtitleZh: '真实 Cloostick 游戏大厅界面：分类筛选、即时搜索、实机预览、准备状态与底部工具栏一览无余。',
         shots: [
           {
             id: 'game-lobby',
             labelEn: 'Game Room Lobby UI',
             labelZh: '游戏大厅主界面',
             src: shotGameLobby,
-            altEn: 'JoinStick Game Room Lobby UI showing Bumper Brawl live preview, category tabs, Ready Check panel, Open Bumper Brawl, 5-Game Cup, Chaos Wheel, and Add Robot',
-            altZh: 'JoinStick 游戏大厅实机截图，显示游戏分类、实机演示卡片、准备状态栏、开始游戏、5 局杯赛与混沌转盘',
-            captionEn: `Exact Platform UI · JoinStick Game Room (${totalGamesCount} Games, Ready Check, 5-Game Cup & Chaos Wheel)`,
-            captionZh: `实机界面截图 · JoinStick 游戏大厅（${totalGamesCount} 款游戏、准备确认、5 局杯赛与混沌转盘）`,
+            altEn: 'Cloostick Game Room Lobby UI showing Bumper Brawl live preview, category tabs, Ready Check panel, Open Bumper Brawl, 5-Game Cup, Chaos Wheel, and Add Robot',
+            altZh: 'Cloostick 游戏大厅实机截图，显示游戏分类、实机演示卡片、准备状态栏、开始游戏、5 局杯赛与混沌转盘',
+            captionEn: `Exact Platform UI · Cloostick Game Room (${totalGamesCount} Games, Ready Check, 5-Game Cup & Chaos Wheel)`,
+            captionZh: `实机界面截图 · Cloostick 游戏大厅（${totalGamesCount} 款游戏、准备确认、5 局杯赛与混沌转盘）`,
           },
         ],
         steps: [
@@ -519,8 +519,8 @@ export function TutorialView({
             labelEn: 'Live Arena Match',
             labelZh: '实时对战画面',
             src: shotLiveArena,
-            altEn: 'Live Bumper Brawl match on JoinStick Host Monitor with 4 players battling inside the shrinking arena, live scores, Test Pad, Tutorial, Pause, and Game Room HUD',
-            altZh: 'JoinStick 实机对战画面：4 位玩家在竞技场内激战，顶部展示实时比分、测试手柄、教程、暂停与返回大厅按钮',
+            altEn: 'Live Bumper Brawl match on Cloostick Host Monitor with 4 players battling inside the shrinking arena, live scores, Test Pad, Tutorial, Pause, and Game Room HUD',
+            altZh: 'Cloostick 实机对战画面：4 位玩家在竞技场内激战，顶部展示实时比分、测试手柄、教程、暂停与返回大厅按钮',
             captionEn: 'Exact Platform UI · Live Match Arena (Scoreboard HUD, Round Timer, Test Pad, Tutorial & Pause)',
             captionZh: '实机界面截图 · 实时对战大屏（顶部计分板、回合倒计时、测试手柄、教程与暂停控制）',
           },
@@ -529,8 +529,8 @@ export function TutorialView({
             labelEn: 'Pre-Match Rules Briefing',
             labelZh: '赛前规则引导页',
             src: shotRulesBriefing,
-            altEn: 'JoinStick Pre-Match Rules Briefing UI showing 4 numbered rules, animated 2s rule clip, 3s phone control loop, and Host Override Start Now',
-            altZh: 'JoinStick 赛前规则引导实机截图：4 条编号规则、2 秒动图演示、3 秒手机操控动画与房主直接开始按钮',
+            altEn: 'Cloostick Pre-Match Rules Briefing UI showing 4 numbered rules, animated 2s rule clip, 3s phone control loop, and Host Override Start Now',
+            altZh: 'Cloostick 赛前规则引导实机截图：4 条编号规则、2 秒动图演示、3 秒手机操控动画与房主直接开始按钮',
             captionEn: 'Exact Platform UI · Pre-Match Rules Briefing (Rule Clips, Phone Control Loop & Host Override)',
             captionZh: '实机界面截图 · 赛前规则讲解页（动图规则片段、手机按键循环演示与房主立即开始）',
           },
@@ -580,8 +580,8 @@ export function TutorialView({
             labelEn: 'In-Game Phone Gamepad',
             labelZh: '对战中手机手柄',
             src: shotActiveGamepad,
-            altEn: 'Actual JoinStick Phone Gamepad UI in landscape showing 360 degree virtual joystick, DASH and PULSE action buttons, 1 Stick / 2 Arrows / 3 Swipe bar, Pause, Calibration, and Turbo',
-            altZh: 'JoinStick 手机实机横屏手柄界面：360° 虚拟摇杆、DASH 与 PULSE 动作键、摇杆/方向键/滑动切换栏与设置图标',
+            altEn: 'Actual Cloostick Phone Gamepad UI in landscape showing 360 degree virtual joystick, DASH and PULSE action buttons, 1 Stick / 2 Arrows / 3 Swipe bar, Pause, Calibration, and Turbo',
+            altZh: 'Cloostick 手机实机横屏手柄界面：360° 虚拟摇杆、DASH 与 PULSE 动作键、摇杆/方向键/滑动切换栏与设置图标',
             captionEn: 'Exact Phone UI · Live Gamepad (360° Stick, DASH/PULSE, 1·Stick / 2·Arrows / 3·Swipe, Pause & Turbo)',
             captionZh: '手机实机截图 · 对战手柄（360° 摇杆、DASH/PULSE 键、3 种布局秒切、暂停与连发模式）',
           },
@@ -590,8 +590,8 @@ export function TutorialView({
             labelEn: 'Host TV Remote',
             labelZh: '房主客厅遥控器',
             src: shotPhoneRemote,
-            altEn: 'Actual JoinStick Host Phone TV Remote UI showing directional D-Pad with orange OK button, Kick / Host transfer, All Ready status, and live emoji reaction bar',
-            altZh: 'JoinStick 房主手机客厅遥控器实机截图：十字方向键与橙色 OK 键、踢人/移交房主、全员就绪按钮与底部表情栏',
+            altEn: 'Actual Cloostick Host Phone TV Remote UI showing directional D-Pad with orange OK button, Kick / Host transfer, All Ready status, and live emoji reaction bar',
+            altZh: 'Cloostick 房主手机客厅遥控器实机截图：十字方向键与橙色 OK 键、踢人/移交房主、全员就绪按钮与底部表情栏',
             captionEn: 'Exact Phone UI · Host TV Remote (D-Pad + OK, Kick / Host, Ready Check & Emoji Reactions)',
             captionZh: '手机实机截图 · 房主电视遥控器（方向键 + OK、踢人/移交房主、准备状态与底部互动表情）',
           },
@@ -600,8 +600,8 @@ export function TutorialView({
             labelEn: 'Pre-Match Pad Picker',
             labelZh: '赛前规则与选布局',
             src: shotPhoneBriefing,
-            altEn: 'Actual JoinStick Phone pre-match Rules and Controls screen with 1 Stick / 2 Arrows / 3 Swipe selector and I am Ready button',
-            altZh: 'JoinStick 手机赛前规则确认实机截图：显示玩法步骤、自动匹配手柄提示、3 种按键切换与「我准备好了」大按钮',
+            altEn: 'Actual Cloostick Phone pre-match Rules and Controls screen with 1 Stick / 2 Arrows / 3 Swipe selector and I am Ready button',
+            altZh: 'Cloostick 手机赛前规则确认实机截图：显示玩法步骤、自动匹配手柄提示、3 种按键切换与「我准备好了」大按钮',
             captionEn: 'Exact Phone UI · Pre-Match Rules & Auto-Matched Pad Selector ("I’m Ready!" + Host Start Now)',
             captionZh: '手机实机截图 · 赛前规则与操控布局切换（点击「我准备好了！」立即通知房主）',
           },
@@ -651,8 +651,8 @@ export function TutorialView({
             labelEn: 'Pocket Mode Lobby UI',
             labelZh: '掌机模式大厅实机',
             src: shotPocketMode,
-            altEn: 'Actual JoinStick Pocket Mode smartphone UI showing landscape game carousel, Search, Filter, Random, Chaos, Cup, Round options, Tap Ready, and Start button',
-            altZh: 'JoinStick 掌机模式手机实机截图：横屏游戏卡片、搜索、筛选、随机、混沌、杯赛、回合档位与准备开始按钮',
+            altEn: 'Actual Cloostick Pocket Mode smartphone UI showing landscape game carousel, Search, Filter, Random, Chaos, Cup, Round options, Tap Ready, and Start button',
+            altZh: 'Cloostick 掌机模式手机实机截图：横屏游戏卡片、搜索、筛选、随机、混沌、杯赛、回合档位与准备开始按钮',
             captionEn: `Exact Phone UI · Pocket Mode (Full ${totalGamesCount}-Game Host Console Inside Your Smartphone)`,
             captionZh: `手机实机截图 · 掌机模式（无需大屏，手机横屏即刻化身完整 ${totalGamesCount} 款游戏主机）`,
           },
@@ -864,7 +864,7 @@ export function TutorialView({
         locationEn: 'Room Setup (Party Stage)',
         locationZh: '房间准备舞台右侧橙色按钮',
         descEn:
-          'Moves all seated phone players and AI robots from the check-in stage into the 200-game JoinStick Game Room.',
+          'Moves all seated phone players and AI robots from the check-in stage into the 200-game Cloostick Game Room.',
         descZh:
           '将已加入的所有手机玩家与 AI 机器人一同带入 200 款游戏精选大厅。',
         tipEn: 'Late friends can still join anytime—your 4-letter PIN stays visible in the top bar.',
@@ -1348,7 +1348,7 @@ export function TutorialView({
                 <Gamepad2 className="w-4 h-4" />
               </div>
               <span className="font-display text-base font-extrabold tracking-tight text-white truncate">
-                {t('JoinStick Tutorial', 'JoinStick 使用教程')}
+                {t('Cloostick Tutorial', 'Cloostick 使用教程')}
               </span>
             </div>
           </div>
@@ -1406,14 +1406,14 @@ export function TutorialView({
 
               <h1 className="mt-4 font-display text-3xl sm:text-5xl font-extrabold tracking-tight leading-[1.1] text-white text-balance">
                 {t(
-                  'Master JoinStick Arcade in 2 Minutes.',
-                  '2 分钟玩转 JoinStick 街机派对。'
+                  'Master Cloostick Arcade in 2 Minutes.',
+                  '2 分钟玩转 Cloostick 街机派对。'
                 )}
               </h1>
 
               <p className="mt-5 text-base sm:text-lg text-[#9CA3AF] leading-relaxed">
                 {t(
-                  `Explore actual screenshots of every JoinStick Arcade screen—from Room Setup and AI Robots to the ${totalGamesCount}-Game Lobby, Phone Remote, Gamepad, and Pocket Mode—plus click real buttons live in our sandbox or ask Guide Bot anytime.`,
+                  `Explore actual screenshots of every Cloostick Arcade screen—from Room Setup and AI Robots to the ${totalGamesCount}-Game Lobby, Phone Remote, Gamepad, and Pocket Mode—plus click real buttons live in our sandbox or ask Guide Bot anytime.`,
                   `全套真实平台界面高清截图，带你逐一认识创建房间、添加 AI 机器人、${totalGamesCount} 款游戏大厅、手机遥控器、横屏手柄与掌机模式的每一个按钮，还能在互动体验区亲手试按或随时咨询「平台助手」。`
                 )}
               </p>
@@ -1475,12 +1475,12 @@ export function TutorialView({
               <ScreenshotFrame
                 src={shotGameLobby}
                 alt={t(
-                  `Actual screenshot of the JoinStick Game Room lobby showing ${totalGamesCount} games, Ready Check, 5-Game Cup, Chaos Wheel, and live preview`,
-                  `JoinStick 游戏大厅真实截图，展示 ${totalGamesCount} 款游戏列表、准备确认、5 局杯赛、混沌转盘与实机演示`
+                  `Actual screenshot of the Cloostick Game Room lobby showing ${totalGamesCount} games, Ready Check, 5-Game Cup, Chaos Wheel, and live preview`,
+                  `Cloostick 游戏大厅真实截图，展示 ${totalGamesCount} 款游戏列表、准备确认、5 局杯赛、混沌转盘与实机演示`
                 )}
                 caption={t(
-                  'Actual Platform UI · JoinStick Game Room Lobby (Click image to zoom full screen)',
-                  '实机界面截图 · JoinStick 游戏大厅主画面（点击图片可放大高清查看）'
+                  'Actual Platform UI · Cloostick Game Room Lobby (Click image to zoom full screen)',
+                  '实机界面截图 · Cloostick 游戏大厅主画面（点击图片可放大高清查看）'
                 )}
                 zoomLabel={t('Zoom', '放大查看')}
                 onZoom={setLightboxData}
@@ -1502,7 +1502,7 @@ export function TutorialView({
                 </div>
                 <h2 className="mt-2 font-display text-2xl sm:text-4xl font-extrabold text-white tracking-tight">
                   {t(
-                    'Every Screen of JoinStick Arcade, Captured Live',
+                    'Every Screen of Cloostick Arcade, Captured Live',
                     '6 大核心界面实拍，照着点就能上手'
                   )}
                 </h2>
@@ -2227,7 +2227,7 @@ export function TutorialView({
                 </div>
                 <h2 className="mt-2 font-display text-2xl sm:text-4xl font-extrabold text-white tracking-tight">
                   {t(
-                    'Every Button Across JoinStick Arcade, Explained',
+                    'Every Button Across Cloostick Arcade, Explained',
                     '每一个按钮的作用，在这里都能一键查到'
                   )}
                 </h2>
@@ -2407,7 +2407,7 @@ export function TutorialView({
       <footer className="border-t border-[#1A2230] py-7">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#9CA3AF]">
           <div className="flex items-center gap-2.5">
-            <span>{t('JoinStick Arcade · Interactive Tutorial', 'JoinStick 街机派对 · 全平台互动教程')}</span>
+            <span>{t('Cloostick Arcade · Interactive Tutorial', 'Cloostick 街机派对 · 全平台互动教程')}</span>
             <span className="text-[#3B4659]">·</span>
             <span className="text-[#CBD5E1] font-medium">
               {t('Created by Lucas Lim', '由 Lucas Lim 打造')}

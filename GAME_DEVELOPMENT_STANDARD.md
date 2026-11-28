@@ -1,6 +1,6 @@
-# JoinStick Arcade — Universal Game Development Standard
+# Cloostick Arcade — Universal Game Development Standard
 
-This document is the authoritative engineering, visual, ergonomic, and integration standard for **every new game** built for JoinStick Arcade. Every future title—whether Arcade, Board, or Card—must comply with all sections below before it is considered complete.
+This document is the authoritative engineering, visual, ergonomic, and integration standard for **every new game** built for Cloostick Arcade. Every future title—whether Arcade, Board, or Card—must comply with all sections below before it is considered complete.
 
 ---
 
@@ -28,7 +28,7 @@ Because Pocket Mode overlays translucent controls and corner pills directly on t
 
 ## 2. Graphics & 2.5D Visual Standard
 
-JoinStick Arcade uses a cohesive **Tactile 2.5D Studio Diorama** art direction—not flat 2D rectangles or low-contrast wireframes.
+Cloostick Arcade uses a cohesive **Tactile 2.5D Studio Diorama** art direction—not flat 2D rectangles or low-contrast wireframes.
 
 ### 2.1 Mandatory Rendering Pipeline Order
 Every game renderer MUST draw layers in this strict order:
@@ -144,7 +144,7 @@ Every game MUST feel native in both room modes without duplicating game logic.
 - Bots must obey the exact same physics, cooldowns, and turn rules as humans—differentiated by reaction delay, aim accuracy, and tactical foresight across `easy`, `medium`, and `hard`.
 
 ### 6.3 Platform-Wide Modes & Multipliers
-Every new game must integrate cleanly with JoinStick Arcade's party systems:
+Every new game must integrate cleanly with Cloostick Arcade's party systems:
 1. **2× Frenzy Mode**: Register end-game trigger condition in `shouldTriggerFrenzy(...)` (`server/roomManager.ts`) or set `handlesOwnFrenzyMultiplier: true` if the engine scales scores internally.
 2. **Chaos Wheel Mutators**: Respect `simDt` speed scaling (`isTurnPacedGame` list in `server/roomManager.ts` for turn-based games that must stay `1.0×` speed), `scoreMult`, and `invertControls`.
 3. **Competitive Layer (Golden Relics, 2× Hot Zones, Bounty & Streaks)**:

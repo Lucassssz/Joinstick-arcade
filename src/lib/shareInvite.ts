@@ -43,16 +43,16 @@ export async function shareRoomInvite(options: {
   const url = getJoinUrl(code, options.lang);
   const title =
     options.lang === 'zh'
-      ? `加入 JoinStick 街机房间 ${code}`
-      : `Join JoinStick Arcade Room ${code}`;
+      ? `加入 Cloostick 街机房间 ${code}`
+      : `Join Cloostick Arcade Room ${code}`;
   const text =
     options.lang === 'zh'
       ? options.gameName
         ? `来一起玩「${options.gameName}」！房间码：${code}，点击链接直接加入：`
-        : `快来加入我的 JoinStick 联机房间！房间码：${code}，点击链接直接加入：`
+        : `快来加入我的 Cloostick 联机房间！房间码：${code}，点击链接直接加入：`
       : options.gameName
       ? `Play ${options.gameName} with me! Room code: ${code} — tap to join:`
-      : `Join my JoinStick Arcade room (${code})! Tap to jump in:`;
+      : `Join my Cloostick Arcade room (${code})! Tap to jump in:`;
 
   if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
     try {

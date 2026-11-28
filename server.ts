@@ -26,7 +26,7 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, service: 'joinstick-arcade' });
+    res.json({ ok: true, service: 'cloostick-arcade' });
   });
 
   const extractBearer = (req: express.Request): string | null => {
@@ -275,7 +275,7 @@ async function startServer() {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`JoinStick Arcade server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Cloostick Arcade server listening on http://0.0.0.0:${PORT}`);
   });
 
   const shutdown = () => {

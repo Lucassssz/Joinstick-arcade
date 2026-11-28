@@ -225,7 +225,7 @@ function nearestOf<T extends { x: number; y: number }>(
 }
 
 /**
- * Universal game-aware AI controller supporting all 20 JoinStick Arcade games
+ * Universal game-aware AI controller supporting all 20 Cloostick Arcade games
  * across Chill (Easy), Arcade (Medium), and Spicy (Hard) difficulties.
  */
 export function computeBotInput(
