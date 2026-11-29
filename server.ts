@@ -16,6 +16,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
+  await hostAuth.init();
+
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
@@ -75,10 +77,10 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.post('/api/host-auth/change-pin', (req, res) => {
+  app.post('/api/host-auth/change-pin', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const newPin = typeof req.body?.pin === 'string' ? req.body.pin : '';
-    const result = hostAuth.changeMasterPin(extractBearer(req), newPin);
+    const result = await hostAuth.changeMasterPin(extractBearer(req), newPin);
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
@@ -96,12 +98,12 @@ async function startServer() {
     res.json(result);
   });
 
-  app.post('/api/host-auth/passes', (req, res) => {
+  app.post('/api/host-auth/passes', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const mode: GuestPassMode = req.body?.mode === 'timed' ? 'timed' : 'single-use';
     const label = typeof req.body?.label === 'string' ? req.body.label : undefined;
     const hours = typeof req.body?.hours === 'number' ? req.body.hours : undefined;
-    const result = hostAuth.createGuestPass(extractBearer(req), { label, mode, hours });
+    const result = await hostAuth.createGuestPass(extractBearer(req), { label, mode, hours });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
@@ -109,9 +111,9 @@ async function startServer() {
     res.status(201).json(result);
   });
 
-  app.delete('/api/host-auth/passes/:id', (req, res) => {
+  app.delete('/api/host-auth/passes/:id', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const result = hostAuth.revokeGuestPass(extractBearer(req), req.params.id);
+    const result = await hostAuth.revokeGuestPass(extractBearer(req), req.params.id);
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
@@ -119,13 +121,13 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.post('/api/host-auth/public-access', (req, res) => {
+  app.post('/api/host-auth/public-access', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (typeof req.body?.open !== 'boolean') {
       res.status(400).json({ error: 'Invalid open flag. Expected boolean.' });
       return;
     }
-    const result = hostAuth.setPublicAccess(extractBearer(req), req.body.open);
+    const result = await hostAuth.setPublicAccess(extractBearer(req), req.body.open);
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
@@ -143,9 +145,9 @@ async function startServer() {
     });
   });
 
-  app.put('/api/host-auth/games', (req, res) => {
+  app.put('/api/host-auth/games', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const result = hostAuth.updateGameLibrary(extractBearer(req), {
+    const result = await hostAuth.updateGameLibrary(extractBearer(req), {
       disabledGameIds: req.body?.disabledGameIds,
       featuredGameIds: req.body?.featuredGameIds,
     });
@@ -156,9 +158,9 @@ async function startServer() {
     res.json(result.config);
   });
 
-  app.put('/api/host-auth/defaults', (req, res) => {
+  app.put('/api/host-auth/defaults', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const result = hostAuth.updatePlatformDefaults(extractBearer(req), {
+    const result = await hostAuth.updatePlatformDefaults(extractBearer(req), {
       botDifficulty: req.body?.botDifficulty,
       roomMode: req.body?.roomMode,
       mutatorsAllowed: req.body?.mutatorsAllowed,
@@ -391,7 +393,12 @@ async function startServer() {
 
   const shutdown = () => {
     wss.close();
-    server.close(() => process.exit(0));
+    void Promise.race([
+      hostAuth.flushPendingPersist().catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, 2000)),
+    ]).finally(() => {
+      server.close(() => process.exit(0));
+    });
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);

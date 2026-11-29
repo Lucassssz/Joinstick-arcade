@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { Firestore } from '@google-cloud/firestore';
 import type { GameId } from '../src/shared/types.ts';
 import { isValidGameId } from '../src/shared/games.ts';
 
@@ -60,6 +61,7 @@ export interface GuestPassSummary {
 
 interface StoredGuestPass extends GuestPassSummary {
   codeHash: string;
+  codeSalt?: string;
 }
 
 interface MasterPinHashRecord {
@@ -72,6 +74,20 @@ interface MasterPinHashRecord {
   featuredGameIds?: GameId[];
   defaults?: PlatformDefaults;
   auditLog?: OwnerAuditEntry[];
+  passes?: StoredGuestPass[];
+}
+
+export interface FirestoreDocLike {
+  get(): Promise<{ exists: boolean; data(): unknown }>;
+  set(data: Record<string, unknown>): Promise<unknown>;
+}
+
+export interface HostAuthServiceOptions {
+  docRef?: FirestoreDocLike;
+  dataFile?: string;
+  initTimeoutMs?: number;
+  writeTimeoutMs?: number;
+  debounceMs?: number;
 }
 
 export type HostSessionScope = 'owner-admin' | 'room-host';
@@ -125,6 +141,12 @@ const VALID_AUDIT_KINDS = new Set<OwnerAuditKind>([
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const OWNER_AUTH_DATA_DIR = path.resolve(CURRENT_DIR, '..', 'data');
 const OWNER_AUTH_FILE = path.join(OWNER_AUTH_DATA_DIR, 'owner-auth.json');
+
+export const FIRESTORE_COLLECTION = 'cloostick_platform';
+export const FIRESTORE_DOCUMENT = 'owner-auth';
+const FIRESTORE_INIT_TIMEOUT_MS = 5_000;
+const FIRESTORE_WRITE_TIMEOUT_MS = 8_000;
+const FIRESTORE_DEBOUNCE_MS = 400;
 
 // Pre-computed one-way salted scrypt digest for the fixed Owner Master PIN.
 // Never store plaintext PINs in source code or on disk; updates from Owner Settings
@@ -207,8 +229,110 @@ function sanitizePersistedAuditLog(raw: unknown): OwnerAuditEntry[] {
   return out.slice(-MAX_AUDIT_ENTRIES);
 }
 
-class HostAuthService {
+function sanitizePersistedPasses(raw: unknown): StoredGuestPass[] {
+  if (!Array.isArray(raw)) return [];
+  const out: StoredGuestPass[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const p = item as Partial<StoredGuestPass>;
+    if (
+      typeof p.id !== 'string' ||
+      !p.id ||
+      seen.has(p.id) ||
+      typeof p.label !== 'string' ||
+      typeof p.codeHint !== 'string' ||
+      (p.mode !== 'single-use' && p.mode !== 'timed') ||
+      typeof p.durationHours !== 'number' ||
+      !Number.isFinite(p.durationHours) ||
+      typeof p.createdAt !== 'number' ||
+      !Number.isFinite(p.createdAt) ||
+      typeof p.expiresAt !== 'number' ||
+      !Number.isFinite(p.expiresAt) ||
+      typeof p.revoked !== 'boolean' ||
+      typeof p.codeHash !== 'string' ||
+      !/^[a-f0-9]{64,128}$/i.test(p.codeHash)
+    ) {
+      continue;
+    }
+    const usesRemaining =
+      p.usesRemaining === null
+        ? null
+        : typeof p.usesRemaining === 'number' && Number.isFinite(p.usesRemaining)
+        ? p.usesRemaining
+        : null;
+    const usedAt =
+      p.usedAt === null
+        ? null
+        : typeof p.usedAt === 'number' && Number.isFinite(p.usedAt)
+        ? p.usedAt
+        : null;
+    const pass: StoredGuestPass = {
+      id: p.id,
+      label: p.label.slice(0, 24),
+      codeHint: p.codeHint.slice(0, 32),
+      mode: p.mode,
+      durationHours: p.durationHours,
+      usesRemaining,
+      createdAt: p.createdAt,
+      expiresAt: p.expiresAt,
+      revoked: p.revoked,
+      usedAt,
+      codeHash: p.codeHash,
+    };
+    if (typeof p.codeSalt === 'string' && /^[a-f0-9]{16,64}$/i.test(p.codeSalt)) {
+      pass.codeSalt = p.codeSalt;
+    }
+    seen.add(pass.id);
+    out.push(pass);
+  }
+  return out;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${ms}ms`));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+interface StateSnapshot {
+  activeMasterHash: MasterPinHashRecord;
+  publicAccessOpen: boolean;
+  lastLockedAt: number;
+  disabledGameIds: GameId[];
+  featuredGameIds: GameId[];
+  platformDefaults: PlatformDefaults;
+  auditLog: OwnerAuditEntry[];
+  guestPasses: StoredGuestPass[];
+  revokedPassIds: string[];
+}
+
+export class HostAuthService {
   private readonly signingSecret: string;
+  private readonly dataFile: string;
+  private readonly initTimeoutMs: number;
+  private readonly writeTimeoutMs: number;
+  private readonly debounceMs: number;
+  private readonly injectedDocRef: FirestoreDocLike | null;
+  private firestoreClient: Firestore | null = null;
+  private firestoreDoc: FirestoreDocLike | null = null;
+  private firestoreEnabled = false;
+  private initPromise: Promise<void> | null = null;
+  private writeChain: Promise<void> = Promise.resolve();
+  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
   private activeMasterHash: MasterPinHashRecord;
   private readonly guestPasses = new Map<string, StoredGuestPass>();
   private readonly consumedSingleUseTokens = new Set<string>();
@@ -223,29 +347,129 @@ class HostAuthService {
   private platformDefaults: PlatformDefaults = { ...DEFAULT_PLATFORM_DEFAULTS };
   private auditLog: OwnerAuditEntry[] = [];
 
-  constructor() {
+  constructor(options?: HostAuthServiceOptions) {
     this.signingSecret =
       (process.env.HOST_AUTH_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+    this.dataFile = options?.dataFile ?? OWNER_AUTH_FILE;
+    this.initTimeoutMs = options?.initTimeoutMs ?? FIRESTORE_INIT_TIMEOUT_MS;
+    this.writeTimeoutMs = options?.writeTimeoutMs ?? FIRESTORE_WRITE_TIMEOUT_MS;
+    this.debounceMs = options?.debounceMs ?? FIRESTORE_DEBOUNCE_MS;
+    this.injectedDocRef = options?.docRef ?? null;
+
     const persisted = this.loadPersistedMasterHash();
-    this.activeMasterHash = persisted ?? DEFAULT_MASTER_PIN_HASH;
-    this.publicAccessOpen = Boolean(persisted?.publicAccessOpen);
+    this.activeMasterHash = DEFAULT_MASTER_PIN_HASH;
+    if (persisted) {
+      this.hydrateFromRecord(persisted);
+    }
+  }
+
+  private hydrateFromRecord(record: Partial<MasterPinHashRecord>): void {
+    if (isValidHashRecord(record)) {
+      this.activeMasterHash = {
+        salt: record.salt,
+        hashHex: record.hashHex,
+        updatedAt:
+          typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt)
+            ? record.updatedAt
+            : Date.now(),
+      };
+    } else {
+      this.activeMasterHash = { ...DEFAULT_MASTER_PIN_HASH };
+    }
+    this.publicAccessOpen = Boolean(record.publicAccessOpen);
     this.lastLockedAt =
-      typeof persisted?.lastLockedAt === 'number' && Number.isFinite(persisted.lastLockedAt)
-        ? persisted.lastLockedAt
+      typeof record.lastLockedAt === 'number' && Number.isFinite(record.lastLockedAt)
+        ? record.lastLockedAt
         : Date.now();
-    this.disabledGameIds = sanitizePersistedGameIds(persisted?.disabledGameIds);
+    this.disabledGameIds = sanitizePersistedGameIds(record.disabledGameIds);
     this.disabledGameIdSet = new Set<GameId>(this.disabledGameIds);
-    this.featuredGameIds = sanitizePersistedGameIds(persisted?.featuredGameIds)
+    this.featuredGameIds = sanitizePersistedGameIds(record.featuredGameIds)
       .filter((id) => !this.disabledGameIdSet.has(id))
       .slice(0, MAX_FEATURED_GAMES);
-    this.platformDefaults = sanitizePersistedDefaults(persisted?.defaults);
-    this.auditLog = sanitizePersistedAuditLog(persisted?.auditLog);
+    this.platformDefaults = sanitizePersistedDefaults(record.defaults);
+    this.auditLog = sanitizePersistedAuditLog(record.auditLog);
+
+    this.guestPasses.clear();
+    this.revokedPassIds.clear();
+    for (const pass of sanitizePersistedPasses(record.passes)) {
+      this.guestPasses.set(pass.id, pass);
+      if (pass.revoked) {
+        this.revokedPassIds.add(pass.id);
+      }
+    }
+    this.pruneOldPasses();
+  }
+
+  public isFirestoreEnabled(): boolean {
+    return this.firestoreEnabled;
+  }
+
+  public async init(): Promise<void> {
+    if (this.initPromise) return this.initPromise;
+    this.initPromise = this.runInit();
+    return this.initPromise;
+  }
+
+  private async runInit(): Promise<void> {
+    let localDb: Firestore | null = null;
+    try {
+      let docRef = this.injectedDocRef;
+      if (!docRef) {
+        localDb = new Firestore({ ignoreUndefinedProperties: true });
+        docRef = localDb.collection(FIRESTORE_COLLECTION).doc(FIRESTORE_DOCUMENT);
+      }
+
+      const snapshot = await withTimeout(
+        docRef.get(),
+        this.initTimeoutMs,
+        'Firestore owner-auth init read'
+      );
+
+      this.firestoreClient = localDb;
+      this.firestoreDoc = docRef;
+      this.firestoreEnabled = true;
+
+      if (snapshot.exists) {
+        const data = snapshot.data();
+        if (data && typeof data === 'object') {
+          this.hydrateFromRecord(data as Partial<MasterPinHashRecord>);
+          this.writeLocalBackupFile(this.buildStateRecord());
+          console.log(
+            `[HostAuth] Hydrated owner state from Firestore (${FIRESTORE_COLLECTION}/${FIRESTORE_DOCUMENT}).`
+          );
+          return;
+        }
+      }
+
+      // Firestore document does not exist yet: seed from local file (if loaded in constructor) or defaults
+      const seedRecord = this.buildStateRecord();
+      await withTimeout(
+        docRef.set(seedRecord as unknown as Record<string, unknown>),
+        this.initTimeoutMs,
+        'Firestore owner-auth initial seed write'
+      );
+      this.writeLocalBackupFile(seedRecord);
+      console.log(
+        `[HostAuth] Seeded Firestore owner state (${FIRESTORE_COLLECTION}/${FIRESTORE_DOCUMENT}).`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[HostAuth] Firestore unavailable during init (${msg}). Falling back to local file/defaults with degraded durability.`
+      );
+      this.firestoreEnabled = false;
+      this.firestoreDoc = null;
+      this.firestoreClient = null;
+      if (localDb) {
+        void localDb.terminate().catch(() => {});
+      }
+    }
   }
 
   private loadPersistedMasterHash(): MasterPinHashRecord | null {
     try {
-      if (!fs.existsSync(OWNER_AUTH_FILE)) return null;
-      const raw = fs.readFileSync(OWNER_AUTH_FILE, 'utf8');
+      if (!fs.existsSync(this.dataFile)) return null;
+      const raw = fs.readFileSync(this.dataFile, 'utf8');
       const parsed = JSON.parse(raw) as unknown;
       if (isValidHashRecord(parsed)) {
         return {
@@ -260,6 +484,7 @@ class HostAuthService {
           featuredGameIds: sanitizePersistedGameIds(parsed.featuredGameIds),
           defaults: sanitizePersistedDefaults(parsed.defaults),
           auditLog: sanitizePersistedAuditLog(parsed.auditLog),
+          passes: sanitizePersistedPasses((parsed as Partial<MasterPinHashRecord>).passes),
         };
       }
       return null;
@@ -268,34 +493,166 @@ class HostAuthService {
     }
   }
 
-  private persistMasterHash(record?: MasterPinHashRecord): void {
-    try {
-      const base = record ?? this.activeMasterHash;
-      const toSave: MasterPinHashRecord = {
-        salt: base.salt,
-        hashHex: base.hashHex,
-        updatedAt: base.updatedAt ?? Date.now(),
-        publicAccessOpen: this.publicAccessOpen,
-        lastLockedAt: this.lastLockedAt,
-        disabledGameIds: [...this.disabledGameIds],
-        featuredGameIds: [...this.featuredGameIds],
-        defaults: { ...this.platformDefaults },
-        auditLog: this.auditLog.slice(-MAX_AUDIT_ENTRIES),
+  private buildStateRecord(record?: MasterPinHashRecord): MasterPinHashRecord {
+    const base = record ?? this.activeMasterHash;
+    this.pruneOldPasses();
+    const passes: StoredGuestPass[] = [];
+    for (const p of this.guestPasses.values()) {
+      const entry: StoredGuestPass = {
+        id: p.id,
+        label: p.label,
+        codeHint: p.codeHint,
+        mode: p.mode,
+        durationHours: p.durationHours,
+        usesRemaining: p.usesRemaining,
+        createdAt: p.createdAt,
+        expiresAt: p.expiresAt,
+        revoked: p.revoked,
+        usedAt: p.usedAt,
+        codeHash: p.codeHash,
       };
-      this.activeMasterHash = toSave;
-      fs.mkdirSync(OWNER_AUTH_DATA_DIR, { recursive: true, mode: 0o700 });
-      const tmpFile = path.join(
-        OWNER_AUTH_DATA_DIR,
-        `.owner-auth-${crypto.randomBytes(6).toString('hex')}.tmp`
-      );
+      if (p.codeSalt) {
+        entry.codeSalt = p.codeSalt;
+      }
+      passes.push(entry);
+    }
+
+    return {
+      salt: base.salt,
+      hashHex: base.hashHex,
+      updatedAt: base.updatedAt ?? Date.now(),
+      publicAccessOpen: this.publicAccessOpen,
+      lastLockedAt: this.lastLockedAt,
+      disabledGameIds: [...this.disabledGameIds],
+      featuredGameIds: [...this.featuredGameIds],
+      defaults: { ...this.platformDefaults },
+      auditLog: this.auditLog.slice(-MAX_AUDIT_ENTRIES).map((entry) => ({ ...entry })),
+      passes,
+    };
+  }
+
+  private writeLocalBackupFile(toSave: MasterPinHashRecord): void {
+    try {
+      const dir = path.dirname(this.dataFile);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const tmpFile = path.join(dir, `.owner-auth-${crypto.randomBytes(6).toString('hex')}.tmp`);
       fs.writeFileSync(tmpFile, JSON.stringify(toSave, null, 2), { encoding: 'utf8', mode: 0o600 });
-      fs.renameSync(tmpFile, OWNER_AUTH_FILE);
+      fs.renameSync(tmpFile, this.dataFile);
     } catch (err) {
-      console.warn('[HostAuth] Could not persist updated Owner Auth state to disk:', err);
+      console.warn('[HostAuth] Could not persist backup Owner Auth state to disk:', err);
     }
   }
 
-  private appendAudit(kind: OwnerAuditKind, detailEn: string, detailZh: string, persist = true): void {
+  private captureStateSnapshot(): StateSnapshot {
+    return {
+      activeMasterHash: { ...this.activeMasterHash },
+      publicAccessOpen: this.publicAccessOpen,
+      lastLockedAt: this.lastLockedAt,
+      disabledGameIds: [...this.disabledGameIds],
+      featuredGameIds: [...this.featuredGameIds],
+      platformDefaults: { ...this.platformDefaults },
+      auditLog: this.auditLog.map((e) => ({ ...e })),
+      guestPasses: Array.from(this.guestPasses.values()).map((p) => ({ ...p })),
+      revokedPassIds: Array.from(this.revokedPassIds),
+    };
+  }
+
+  private restoreStateSnapshot(snap: StateSnapshot): void {
+    this.activeMasterHash = { ...snap.activeMasterHash };
+    this.publicAccessOpen = snap.publicAccessOpen;
+    this.lastLockedAt = snap.lastLockedAt;
+    this.disabledGameIds = [...snap.disabledGameIds];
+    this.disabledGameIdSet = new Set<GameId>(snap.disabledGameIds);
+    this.featuredGameIds = [...snap.featuredGameIds];
+    this.platformDefaults = { ...snap.platformDefaults };
+    this.auditLog = snap.auditLog.map((e) => ({ ...e }));
+    this.guestPasses.clear();
+    for (const p of snap.guestPasses) {
+      this.guestPasses.set(p.id, { ...p });
+    }
+    this.revokedPassIds.clear();
+    for (const id of snap.revokedPassIds) {
+      this.revokedPassIds.add(id);
+    }
+  }
+
+  private enqueueFirestoreWrite(toSave: MasterPinHashRecord): Promise<void> {
+    if (!this.firestoreEnabled || !this.firestoreDoc) {
+      return Promise.resolve();
+    }
+    const docRef = this.firestoreDoc;
+    const nextWrite = this.writeChain
+      .catch(() => undefined)
+      .then(async () => {
+        await withTimeout(
+          docRef.set(toSave as unknown as Record<string, unknown>),
+          this.writeTimeoutMs,
+          'Firestore owner-auth write'
+        );
+      });
+    this.writeChain = nextWrite.catch(() => undefined);
+    return nextWrite;
+  }
+
+  private async persistStateNow(record?: MasterPinHashRecord): Promise<void> {
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    const toSave = this.buildStateRecord(record);
+    this.activeMasterHash = {
+      salt: toSave.salt,
+      hashHex: toSave.hashHex,
+      updatedAt: toSave.updatedAt,
+    };
+    this.writeLocalBackupFile(toSave);
+    await this.enqueueFirestoreWrite(toSave);
+  }
+
+  private schedulePersist(): void {
+    const toSave = this.buildStateRecord();
+    this.activeMasterHash = {
+      salt: toSave.salt,
+      hashHex: toSave.hashHex,
+      updatedAt: toSave.updatedAt,
+    };
+    this.writeLocalBackupFile(toSave);
+
+    if (!this.firestoreEnabled || !this.firestoreDoc) {
+      return;
+    }
+
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+    }
+    this.debounceTimer = setTimeout(() => {
+      this.debounceTimer = null;
+      const latest = this.buildStateRecord();
+      this.enqueueFirestoreWrite(latest).catch((err) => {
+        console.warn('[HostAuth] Background Firestore persist failed:', err);
+      });
+    }, this.debounceMs);
+  }
+
+  public async flushPendingPersist(): Promise<void> {
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+      const latest = this.buildStateRecord();
+      await this.enqueueFirestoreWrite(latest).catch((err) => {
+        console.warn('[HostAuth] Flush Firestore persist failed:', err);
+      });
+      return;
+    }
+    await this.writeChain;
+  }
+
+  private appendAudit(
+    kind: OwnerAuditKind,
+    detailEn: string,
+    detailZh: string,
+    persistMode: 'none' | 'debounced' = 'debounced'
+  ): void {
     const entry: OwnerAuditEntry = {
       id: crypto.randomUUID(),
       timestamp: Date.now(),
@@ -307,13 +664,13 @@ class HostAuthService {
     if (this.auditLog.length > MAX_AUDIT_ENTRIES) {
       this.auditLog = this.auditLog.slice(-MAX_AUDIT_ENTRIES);
     }
-    if (persist) {
-      this.persistMasterHash();
+    if (persistMode === 'debounced') {
+      this.schedulePersist();
     }
   }
 
   public recordOwnerAudit(kind: OwnerAuditKind, detailEn: string, detailZh: string): void {
-    this.appendAudit(kind, detailEn, detailZh, true);
+    this.appendAudit(kind, detailEn, detailZh, 'debounced');
   }
 
   public verifyOwnerAdminToken(token?: string | null): HostSessionPayload | null {
@@ -364,12 +721,13 @@ class HostAuthService {
     };
   }
 
-  public updateGameLibrary(
+  public async updateGameLibrary(
     token: string | null | undefined,
     payload: { disabledGameIds?: unknown; featuredGameIds?: unknown }
-  ):
+  ): Promise<
     | { ok: true; config: PlatformConfig }
-    | { ok: false; status: number; error: string } {
+    | { ok: false; status: number; error: string }
+  > {
     const session = this.verifyOwnerAdminToken(token);
     if (!session) {
       return { ok: false, status: 403, error: 'Master authorization required.' };
@@ -426,6 +784,7 @@ class HostAuthService {
       nextFeatured = nextFeatured.filter((id) => !nextDisabledSet.has(id));
     }
 
+    const prevSnapshot = this.captureStateSnapshot();
     this.disabledGameIds = nextDisabled;
     this.disabledGameIdSet = nextDisabledSet;
     this.featuredGameIds = nextFeatured;
@@ -434,8 +793,21 @@ class HostAuthService {
       'game-library-changed',
       `Updated game library (${nextDisabled.length} disabled, ${nextFeatured.length} featured)`,
       `更新了游戏库（已禁用 ${nextDisabled.length} 款，精选 ${nextFeatured.length} 款）`,
-      true
+      'none'
     );
+
+    try {
+      await this.persistStateNow();
+    } catch (err) {
+      console.error('[HostAuth] Failed to persist game library update to Firestore:', err);
+      this.restoreStateSnapshot(prevSnapshot);
+      this.writeLocalBackupFile(this.buildStateRecord());
+      return {
+        ok: false,
+        status: 503,
+        error: 'Could not save game library change to cloud storage. Please retry.',
+      };
+    }
 
     return {
       ok: true,
@@ -443,7 +815,7 @@ class HostAuthService {
     };
   }
 
-  public updatePlatformDefaults(
+  public async updatePlatformDefaults(
     token: string | null | undefined,
     payload: {
       botDifficulty?: unknown;
@@ -451,9 +823,10 @@ class HostAuthService {
       mutatorsAllowed?: unknown;
       frenzyAllowed?: unknown;
     }
-  ):
+  ): Promise<
     | { ok: true; defaults: PlatformDefaults; config: PlatformConfig }
-    | { ok: false; status: number; error: string } {
+    | { ok: false; status: number; error: string }
+  > {
     const session = this.verifyOwnerAdminToken(token);
     if (!session) {
       return { ok: false, status: 403, error: 'Master authorization required.' };
@@ -489,6 +862,7 @@ class HostAuthService {
       next.frenzyAllowed = payload.frenzyAllowed;
     }
 
+    const prevSnapshot = this.captureStateSnapshot();
     this.platformDefaults = next;
 
     const modeEn =
@@ -502,8 +876,21 @@ class HostAuthService {
       'defaults-changed',
       `Updated room defaults: Bots ${botEn}, Mode ${modeEn}, Mutators ${next.mutatorsAllowed ? 'On' : 'Off'}, Frenzy ${next.frenzyAllowed ? 'On' : 'Off'}`,
       `更新了默认房间配置：AI ${botZh}、模式 ${modeZh}、混沌词条${next.mutatorsAllowed ? '开启' : '关闭'}、狂热模式${next.frenzyAllowed ? '开启' : '关闭'}`,
-      true
+      'none'
     );
+
+    try {
+      await this.persistStateNow();
+    } catch (err) {
+      console.error('[HostAuth] Failed to persist defaults update to Firestore:', err);
+      this.restoreStateSnapshot(prevSnapshot);
+      this.writeLocalBackupFile(this.buildStateRecord());
+      return {
+        ok: false,
+        status: 503,
+        error: 'Could not save default settings to cloud storage. Please retry.',
+      };
+    }
 
     return {
       ok: true,
@@ -533,12 +920,13 @@ class HostAuthService {
     };
   }
 
-  public setPublicAccess(
+  public async setPublicAccess(
     token: string | null | undefined,
     open: boolean
-  ):
+  ): Promise<
     | { ok: true; publicAccessOpen: boolean; lastLockedAt: number }
-    | { ok: false; status: number; error: string } {
+    | { ok: false; status: number; error: string }
+  > {
     const session = this.verifyOwnerAdminToken(token);
     if (!session) {
       return { ok: false, status: 403, error: 'Master authorization required.' };
@@ -546,6 +934,8 @@ class HostAuthService {
     if (typeof open !== 'boolean') {
       return { ok: false, status: 400, error: 'Invalid public access state.' };
     }
+
+    const prevSnapshot = this.captureStateSnapshot();
     this.publicAccessOpen = open;
     if (!open) {
       this.lastLockedAt = Date.now();
@@ -558,8 +948,22 @@ class HostAuthService {
       open
         ? '已开放平台——所有人可直接开房，无需通行证'
         : '已锁定平台——开房需要主密码或访客通行证',
-      true
+      'none'
     );
+
+    try {
+      await this.persistStateNow();
+    } catch (err) {
+      console.error('[HostAuth] Failed to persist public access toggle to Firestore:', err);
+      this.restoreStateSnapshot(prevSnapshot);
+      this.writeLocalBackupFile(this.buildStateRecord());
+      return {
+        ok: false,
+        status: 503,
+        error: 'Could not save platform access toggle to cloud storage. Please retry.',
+      };
+    }
+
     return {
       ok: true,
       publicAccessOpen: this.publicAccessOpen,
@@ -576,6 +980,21 @@ class HostAuthService {
       .createHmac('sha256', this.signingSecret)
       .update(`guest-pass:${normalizedCode}`)
       .digest('hex');
+  }
+
+  private hashGuestCodeScrypt(normalizedCode: string, salt: string): string {
+    return crypto
+      .scryptSync(`guest-pass:${normalizedCode}`, salt, 32, { N: 4096, r: 8, p: 1 })
+      .toString('hex');
+  }
+
+  private matchesGuestPassCode(normalizedCode: string, pass: StoredGuestPass): boolean {
+    if (pass.codeSalt) {
+      const candidateHash = this.hashGuestCodeScrypt(normalizedCode, pass.codeSalt);
+      return this.timingSafeEqualStr(candidateHash, pass.codeHash);
+    }
+    const legacyHash = this.hashGuestCode(normalizedCode);
+    return this.timingSafeEqualStr(legacyHash, pass.codeHash);
   }
 
   private timingSafeEqualStr(a: string, b: string): boolean {
@@ -685,10 +1104,10 @@ class HostAuthService {
     };
   }
 
-  public changeMasterPin(
+  public async changeMasterPin(
     token: string | null | undefined,
     newRawPin: string
-  ): { ok: true } | { ok: false; status: number; error: string } {
+  ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
     const session = this.verifyOwnerAdminToken(token);
     if (!session) {
       return { ok: false, status: 403, error: 'Master authorization required.' };
@@ -700,14 +1119,29 @@ class HostAuthService {
     const salt = crypto.randomBytes(16).toString('hex');
     const hashHex = crypto.scryptSync(pin, salt, 64).toString('hex');
     const nextRecord: MasterPinHashRecord = { salt, hashHex, updatedAt: Date.now() };
+
+    const prevSnapshot = this.captureStateSnapshot();
     this.activeMasterHash = nextRecord;
     this.appendAudit(
       'pin-changed',
       'Owner Master PIN was changed',
       '管理员主密码已更新',
-      false
+      'none'
     );
-    this.persistMasterHash(nextRecord);
+
+    try {
+      await this.persistStateNow(nextRecord);
+    } catch (err) {
+      console.error('[HostAuth] Failed to persist Master PIN change to Firestore:', err);
+      this.restoreStateSnapshot(prevSnapshot);
+      this.writeLocalBackupFile(this.buildStateRecord());
+      return {
+        ok: false,
+        status: 503,
+        error: 'Could not save Master PIN change to cloud storage. Please retry.',
+      };
+    }
+
     return { ok: true };
   }
 
@@ -719,7 +1153,7 @@ class HostAuthService {
       'pin-verify-failed',
       `Failed PIN verification attempt (scope: ${scopeEn})`,
       `密码验证失败（范围：${scopeZh}）`,
-      true
+      'debounced'
     );
   }
 
@@ -797,10 +1231,9 @@ class HostAuthService {
     // 2. Check disposable Guest Pass codes
     const normalized = this.normalizeCode(input);
     if (normalized.length >= 6) {
-      const candidateHash = this.hashGuestCode(normalized);
       const now = Date.now();
       for (const pass of this.guestPasses.values()) {
-        if (!this.timingSafeEqualStr(candidateHash, pass.codeHash)) continue;
+        if (!this.matchesGuestPassCode(normalized, pass)) continue;
         if (pass.revoked) {
           this.recordFailure(clientKey);
           this.recordFailedPinAttemptAudit(scope);
@@ -820,6 +1253,7 @@ class HostAuthService {
         if (pass.mode === 'single-use') {
           pass.usesRemaining = 0;
           pass.usedAt = now;
+          this.schedulePersist();
         }
 
         this.clearFailures(clientKey);
@@ -904,10 +1338,12 @@ class HostAuthService {
     return `GP-${chars.slice(0, 4)}-${chars.slice(4, 8)}`;
   }
 
-  public createGuestPass(
+  public async createGuestPass(
     token: string | null | undefined,
     opts: { label?: string; mode?: GuestPassMode; hours?: number }
-  ): { ok: true; pass: GuestPassSummary; code: string } | { ok: false; status: number; error: string } {
+  ): Promise<
+    { ok: true; pass: GuestPassSummary; code: string } | { ok: false; status: number; error: string }
+  > {
     const session = this.verifyOwnerAdminToken(token);
     if (!session) {
       return { ok: false, status: 403, error: 'Master PIN sign-in required to create Guest Passes.' };
@@ -927,6 +1363,8 @@ class HostAuthService {
 
     const code = this.generatePassCode();
     const normalized = this.normalizeCode(code);
+    const codeSalt = crypto.randomBytes(16).toString('hex');
+    const codeHash = this.hashGuestCodeScrypt(normalized, codeSalt);
     const now = Date.now();
     const expiresAt =
       mode === 'single-use' ? now + SINGLE_USE_PASS_TTL_MS : now + allowedHours * 60 * 60 * 1000;
@@ -943,17 +1381,33 @@ class HostAuthService {
       expiresAt,
       revoked: false,
       usedAt: null,
-      codeHash: this.hashGuestCode(normalized),
+      codeHash,
+      codeSalt,
     };
 
+    const prevSnapshot = this.captureStateSnapshot();
     this.guestPasses.set(id, stored);
     this.appendAudit(
       'pass-minted',
       `Created Guest Pass "${cleanLabel}" (${mode === 'single-use' ? '1-time' : `${allowedHours}h`})`,
       `生成了访客通行证「${cleanLabel}」（${mode === 'single-use' ? '单次' : `${allowedHours}小时`}）`,
-      true
+      'none'
     );
-    const { codeHash: _ignored, ...summary } = stored;
+
+    try {
+      await this.persistStateNow();
+    } catch (err) {
+      console.error('[HostAuth] Failed to persist newly minted Guest Pass to Firestore:', err);
+      this.restoreStateSnapshot(prevSnapshot);
+      this.writeLocalBackupFile(this.buildStateRecord());
+      return {
+        ok: false,
+        status: 503,
+        error: 'Could not save Guest Pass to cloud storage. Please retry.',
+      };
+    }
+
+    const { codeHash: _ignoredHash, codeSalt: _ignoredSalt, ...summary } = stored;
     return { ok: true, pass: summary, code };
   }
 
@@ -975,7 +1429,7 @@ class HostAuthService {
     this.pruneOldPasses();
     const passes = Array.from(this.guestPasses.values())
       .sort((a, b) => b.createdAt - a.createdAt)
-      .map(({ codeHash: _ignored, ...summary }) => summary);
+      .map(({ codeHash: _ignoredHash, codeSalt: _ignoredSalt, ...summary }) => summary);
     return {
       ok: true,
       passes,
@@ -985,10 +1439,10 @@ class HostAuthService {
     };
   }
 
-  public revokeGuestPass(
+  public async revokeGuestPass(
     token: string | null | undefined,
     passId: string
-  ): { ok: true } | { ok: false; status: number; error: string } {
+  ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
     const session = this.verifyOwnerAdminToken(token);
     if (!session) {
       return { ok: false, status: 403, error: 'Master authorization required.' };
@@ -997,14 +1451,30 @@ class HostAuthService {
     if (!pass) {
       return { ok: false, status: 404, error: 'Guest Pass not found.' };
     }
+
+    const prevSnapshot = this.captureStateSnapshot();
     pass.revoked = true;
     this.revokedPassIds.add(passId);
     this.appendAudit(
       'pass-revoked',
       `Revoked Guest Pass "${pass.label}"`,
       `撤销了访客通行证「${pass.label}」`,
-      true
+      'none'
     );
+
+    try {
+      await this.persistStateNow();
+    } catch (err) {
+      console.error('[HostAuth] Failed to persist Guest Pass revocation to Firestore:', err);
+      this.restoreStateSnapshot(prevSnapshot);
+      this.writeLocalBackupFile(this.buildStateRecord());
+      return {
+        ok: false,
+        status: 503,
+        error: 'Could not save Guest Pass revocation to cloud storage. Please retry.',
+      };
+    }
+
     return { ok: true };
   }
 
