@@ -648,8 +648,17 @@ export function LandingView({
             transition={{ duration: 0.45, delay: 0.06, ease: LANDING_EASE }}
             className="font-display text-base sm:text-xl font-extrabold tracking-tight text-white min-w-0 flex items-center gap-2.5 select-none"
           >
-            <div className="w-8 h-8 shrink-0 rounded-xl bg-gradient-to-br from-[#FF4D2E] to-[#00C2FF] flex items-center justify-center text-white shadow-[0_0_15px_rgba(255,77,46,0.3)]">
-              <Gamepad2 className="w-4 h-4 shrink-0" />
+            <div
+              role="img"
+              aria-label="Cloostick Arcade Logo"
+              className="w-8 h-8 shrink-0 rounded-xl bg-gradient-to-br from-[#FF4D2E] to-[#00C2FF] flex items-center justify-center text-white shadow-[0_0_15px_rgba(255,77,46,0.3)] overflow-hidden"
+            >
+              <img
+                src="/favicon.svg"
+                alt=""
+                aria-hidden="true"
+                className="w-full h-full object-cover"
+              />
             </div>
             <span className="truncate">{t('Cloostick Arcade', 'Cloostick 街机派对')}</span>
           </motion.a>
