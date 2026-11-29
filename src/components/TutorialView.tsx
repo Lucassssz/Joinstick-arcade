@@ -39,10 +39,13 @@ import { GameId } from '../shared/types';
 import { LanguageToggle, useLanguage } from '../lib/i18n';
 import {
   fetchHostAuthStatus,
+  fetchPlatformConfig,
   getHostAuthToken,
+  usePlatformConfig,
   usePublicAccessOpen,
 } from '../lib/hostAuth';
-import { HostUnlockModal } from './HostAccessModal';
+import { preloadHostMonitor } from '../lib/lazyPreload';
+import { HostUnlockModal } from './HostUnlockModal';
 
 import shotRoomSetup from '../assets/images/ui_shot_01_room_setup.png';
 import shotRobotsTeams from '../assets/images/ui_shot_02_robots_teams.png';
@@ -229,6 +232,7 @@ export function TutorialView({
 }: TutorialViewProps) {
   const { lang, t } = useLanguage();
   const publicAccessOpen = usePublicAccessOpen();
+  const platformConfig = usePlatformConfig();
   const totalGamesCount = GAME_CATALOG.length;
 
   // Host launch unlock state
@@ -298,6 +302,7 @@ export function TutorialView({
   }, [lightboxData]);
 
   const requestLaunch = (target: 'host' | 'pocket') => {
+    if (target === 'host') preloadHostMonitor();
     const launchNow = () => {
       if (target === 'pocket') {
         onStartPocket();
@@ -310,21 +315,20 @@ export function TutorialView({
       setShowPinModal(true);
     };
 
-    void fetchHostAuthStatus()
-      .then((status) => {
-        if (status.publicAccessOpen || getHostAuthToken()) {
-          launchNow();
-        } else {
-          promptUnlock();
-        }
-      })
-      .catch(() => {
-        if (publicAccessOpen || getHostAuthToken()) {
-          launchNow();
-        } else {
-          promptUnlock();
-        }
-      });
+    Promise.all([
+      fetchHostAuthStatus().catch(() => null),
+      fetchPlatformConfig().catch(() => null),
+    ]).then(([status, cfg]) => {
+      if (cfg?.maintenance?.enabled || platformConfig.maintenance.enabled) {
+        promptUnlock();
+        return;
+      }
+      if ((status ? status.publicAccessOpen : publicAccessOpen) || getHostAuthToken()) {
+        launchNow();
+      } else {
+        promptUnlock();
+      }
+    });
   };
 
   const handleUnlocked = () => {
@@ -1381,10 +1385,14 @@ export function TutorialView({
             <LanguageToggle compact className="sm:h-9 sm:px-2.5 sm:text-xs" />
             <button
               type="button"
+              onMouseEnter={preloadHostMonitor}
+              onPointerDown={preloadHostMonitor}
               onClick={() => requestLaunch('host')}
               className="tactile-btn px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-[#FF4D2E] hover:bg-[#FF6145] text-white text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 shadow-[0_3px_0_#B82E17] inline-flex items-center gap-1.5 cursor-pointer"
             >
-              {!publicAccessOpen && <Lock className="w-3.5 h-3.5 text-white/80" />}
+              {(!publicAccessOpen || platformConfig.maintenance.enabled) && (
+                <Lock className="w-3.5 h-3.5 text-white/80" />
+              )}
               <span>{t('Host Room', '开启房间')}</span>
             </button>
           </div>
@@ -2376,10 +2384,12 @@ export function TutorialView({
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3.5">
               <button
                 type="button"
+                onMouseEnter={preloadHostMonitor}
+                onPointerDown={preloadHostMonitor}
                 onClick={() => requestLaunch('host')}
                 className="tactile-btn inline-flex items-center gap-2 px-7 py-3.5 rounded-xl bg-[#FF4D2E] hover:bg-[#FF6145] text-white font-display font-bold text-sm sm:text-base shadow-[0_4px_0_#B82E17] cursor-pointer"
               >
-                {!publicAccessOpen && <Lock className="w-4 h-4" />}
+                {(!publicAccessOpen || platformConfig.maintenance.enabled) && <Lock className="w-4 h-4" />}
                 <span>{t('Create Game Room', '创建大屏房间')}</span>
               </button>
               <button
@@ -2387,7 +2397,7 @@ export function TutorialView({
                 onClick={() => requestLaunch('pocket')}
                 className="tactile-btn inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#10D98B] hover:bg-[#22E89B] text-[#071A12] font-display font-extrabold text-sm sm:text-base shadow-[0_4px_0_#0A915D] cursor-pointer"
               >
-                {!publicAccessOpen && <Lock className="w-4 h-4" />}
+                {(!publicAccessOpen || platformConfig.maintenance.enabled) && <Lock className="w-4 h-4" />}
                 <Gamepad2 className="w-4 h-4" />
                 <span>{t('Pocket Mode', '掌机模式')}</span>
               </button>

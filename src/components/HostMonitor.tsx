@@ -35,6 +35,7 @@ import {
   Volume2,
   VolumeX,
   WifiOff,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
@@ -94,16 +95,25 @@ import {
 import { createRenderFxState, renderGameSnapshot } from '../games/renderers';
 import { isGameRendererReady, preloadGameRenderer, preloadRenderer } from '../games/rendererRegistry';
 import { getStylizedGameThumbnail } from '../games/thumbnailGenerator';
-import { ChaosWheelModal } from './ChaosWheelModal';
-import { GuestPassManagerModal, HostUnlockModal } from './HostAccessModal';
+import { LazyChaosWheelModal } from './LazyChaosWheelModal';
+import { HostUnlockModal } from './HostUnlockModal';
+import { LazyOwnerSettingsModal } from './LazyOwnerSettingsModal';
 import { TestControllerDrawer } from './TestControllerDrawer';
-import { RuleChatbotDrawer } from './RuleChatbotDrawer';
+import { LazyRuleChatbotDrawer } from './LazyRuleChatbotDrawer';
+import {
+  preloadChaosWheelModal,
+  preloadOwnerSettingsModal,
+  preloadRuleChatbotDrawer,
+} from '../lib/lazyPreload';
 import {
   clearHostAuthSession,
   consumeGuestSingleUseTokenLocally,
   fetchHostAuthStatus,
+  fetchPlatformConfig,
   getHostAuthToken,
+  getMaintenanceMessage,
   getOwnerAdminSession,
+  getPlatformConfig,
   getPublicAccessOpen,
   setPublicAccessOpenLocally,
   usePlatformConfig,
@@ -177,11 +187,13 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
   const [isClosingRoom, setIsClosingRoom] = useState(false);
   const [chaosWheelOpen, setChaosWheelOpen] = useState(false);
   const [hostUnlockNeeded, setHostUnlockNeeded] = useState(false);
+  const [maintenanceError, setMaintenanceError] = useState<string | null>(null);
   const [ownerSettingsAuthOpen, setOwnerSettingsAuthOpen] = useState(false);
   const [guestPassOpen, setGuestPassOpen] = useState(false);
   const secretTitleTapRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
 
   const openOwnerSettingsModal = useCallback(() => {
+    preloadOwnerSettingsModal();
     const existing = getOwnerAdminSession();
     if (existing?.role === 'master') {
       setOwnerSettingsAuthOpen(false);
@@ -414,33 +426,30 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
         });
       } else {
         clearReattachRetry();
-        void fetchHostAuthStatus()
-          .then((status) => {
-            if (wsRef.current !== sock || !sock.isConnected() || roomRef.current) return;
-            const authToken = getHostAuthToken();
-            if (status.publicAccessOpen || authToken) {
-              sock.send({
-                type: 'room:create',
-                preferredGameId: initialGameId,
-                ...(authToken ? { authToken } : {}),
-              });
-            } else {
-              setHostUnlockNeeded(true);
-            }
-          })
-          .catch(() => {
-            if (wsRef.current !== sock || !sock.isConnected() || roomRef.current) return;
-            const authToken = getHostAuthToken();
-            if (getPublicAccessOpen() || authToken) {
-              sock.send({
-                type: 'room:create',
-                preferredGameId: initialGameId,
-                ...(authToken ? { authToken } : {}),
-              });
-            } else {
-              setHostUnlockNeeded(true);
-            }
-          });
+        void Promise.all([
+          fetchHostAuthStatus().catch(() => null),
+          fetchPlatformConfig().catch(() => null),
+        ]).then(([status, cfg]) => {
+          if (wsRef.current !== sock || !sock.isConnected() || roomRef.current) return;
+          const activeCfg = cfg ?? getPlatformConfig();
+          if (activeCfg.maintenance?.enabled) {
+            setHostUnlockNeeded(false);
+            setMaintenanceError(getMaintenanceMessage(activeCfg.maintenance, langRef.current));
+            return;
+          }
+          setMaintenanceError(null);
+          const authToken = getHostAuthToken();
+          const isOpen = status?.publicAccessOpen ?? getPublicAccessOpen();
+          if (isOpen || authToken) {
+            sock.send({
+              type: 'room:create',
+              preferredGameId: initialGameId,
+              ...(authToken ? { authToken } : {}),
+            });
+          } else {
+            setHostUnlockNeeded(true);
+          }
+        });
         return;
       }
       // Safety net: if the attach/create confirmation doesn't arrive within 3s while socket is open, retry automatically
@@ -455,6 +464,12 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
               hostToken: retrySaved.hostToken,
             });
           } else if (!roomRef.current) {
+            const activeCfg = getPlatformConfig();
+            if (activeCfg.maintenance?.enabled) {
+              setHostUnlockNeeded(false);
+              setMaintenanceError(getMaintenanceMessage(activeCfg.maintenance, langRef.current));
+              return;
+            }
             const retryAuthToken = getHostAuthToken();
             if (!retryAuthToken && !getPublicAccessOpen()) {
               setHostUnlockNeeded(true);
@@ -617,6 +632,15 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
               } else {
                 setHostUnlockNeeded(true);
               }
+            } else if (msg.code === 'MAINTENANCE_MODE') {
+              clearReattachRetry();
+              setHostUnlockNeeded(false);
+              void fetchPlatformConfig().catch(() => {});
+              setMaintenanceError(
+                getMaintenanceMessage(getPlatformConfig().maintenance, langRef.current) ||
+                  msg.message
+              );
+              setErrorMsg(msg.message);
             } else if (msg.code === 'HOST_AUTH_REQUIRED') {
               clearReattachRetry();
               clearHostAuthSession();
@@ -1383,6 +1407,41 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
   };
 
   if (!room) {
+    const activeMaintenanceMsg =
+      maintenanceError ||
+      (platformConfig.maintenance.enabled && !loadHostSession()
+        ? getMaintenanceMessage(platformConfig.maintenance, lang)
+        : null);
+
+    if (activeMaintenanceMsg) {
+      return (
+        <div className="min-h-screen bg-[#121419] text-[#F4F6FA] flex flex-col items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-3xl bg-[#1A1E26] border-2 border-[#FFB800]/45 p-7 text-center shadow-2xl space-y-4">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#FFB800]/15 border border-[#FFB800]/45 flex items-center justify-center text-[#FFB800]">
+              <Wrench className="w-7 h-7" />
+            </div>
+            <h1 className="font-display text-2xl font-extrabold text-white">
+              {t('Maintenance Mode', '平台维护中')}
+            </h1>
+            <p className="text-sm text-[#FDE68A] leading-relaxed">{activeMaintenanceMsg}</p>
+            <p className="text-xs text-[#9CA3AF]">
+              {t(
+                'New room creation is temporarily paused while updates are applied. Active matches remain unaffected.',
+                '当前暂停创建新房间，正在进行的房间不受影响，请稍后再试。'
+              )}
+            </p>
+            <button
+              type="button"
+              onClick={handleLeaveHost}
+              className="tactile-btn h-11 px-6 rounded-xl bg-[#242A36] hover:bg-[#2F3747] text-sm font-bold text-white cursor-pointer"
+            >
+              {t('Back Home', '返回首页')}
+            </button>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="min-h-screen bg-[#121419] text-[#F4F6FA] flex flex-col items-center justify-center p-6">
         <div className="relative mb-5 flex items-center justify-center" role="status" aria-live="polite">
@@ -1564,7 +1623,7 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
         }}
       />
 
-      <GuestPassManagerModal
+      <LazyOwnerSettingsModal
         open={guestPassOpen}
         onClose={() => setGuestPassOpen(false)}
         onRequestReauth={() => {
@@ -1639,6 +1698,8 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
               {audioUnlockButton}
               <button
                 type="button"
+                onMouseEnter={preloadRuleChatbotDrawer}
+                onPointerDown={preloadRuleChatbotDrawer}
                 onClick={() => setRuleBotOpen(true)}
                 className="tactile-btn h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-xl bg-[#00C2FF]/15 hover:bg-[#00C2FF]/25 border border-[#00C2FF]/45 text-[#00C2FF] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
@@ -2154,7 +2215,7 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
           open={testDrawerOpen}
           onClose={() => setTestDrawerOpen(false)}
         />
-        <RuleChatbotDrawer
+        <LazyRuleChatbotDrawer
           isOpen={ruleBotOpen}
           onClose={() => setRuleBotOpen(false)}
           activeGameId={room.selectedGameId}
@@ -2272,6 +2333,8 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
             {audioUnlockButton}
             <button
               type="button"
+              onMouseEnter={preloadRuleChatbotDrawer}
+              onPointerDown={preloadRuleChatbotDrawer}
               onClick={() => setRuleBotOpen(true)}
               title={t('Guide Bot', '平台助手')}
               className="h-8 sm:h-9 px-2 sm:px-2.5 xl:px-3 rounded-lg bg-[#00C2FF]/15 hover:bg-[#00C2FF]/25 border border-[#00C2FF]/45 text-[#00C2FF] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
@@ -2921,6 +2984,8 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
 
               {/* Active Chaos Mutator Strip */}
               <div
+                onMouseEnter={preloadChaosWheelModal}
+                onPointerDown={preloadChaosWheelModal}
                 onClick={() => guardHostOnlyClick(() => setChaosWheelOpen(true))}
                 className={`mt-2.5 rounded-xl px-2.5 py-2 border flex items-center justify-between gap-2 transition-colors ${
                   room.activeMutator !== 'normal'
@@ -3183,6 +3248,8 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
             {/* Action 2: Chaos Wheel Mutator */}
             <button
               type="button"
+              onMouseEnter={preloadChaosWheelModal}
+              onPointerDown={preloadChaosWheelModal}
               onClick={() => guardHostOnlyClick(() => setChaosWheelOpen(true))}
               title={
                 room.mutatorsAllowed === false
@@ -3305,7 +3372,7 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
           </div>
         </footer>
 
-        <ChaosWheelModal
+        <LazyChaosWheelModal
           open={chaosWheelOpen}
           activeMutator={room.activeMutator}
           spinSeq={room.mutatorSpinSeq}
@@ -3325,7 +3392,7 @@ export function HostMonitor({ initialGameId = 'bumper-brawl', onExit }: HostMoni
           open={testDrawerOpen}
           onClose={() => setTestDrawerOpen(false)}
         />
-        <RuleChatbotDrawer
+        <LazyRuleChatbotDrawer
           isOpen={ruleBotOpen}
           onClose={() => setRuleBotOpen(false)}
           activeGameId={room.selectedGameId}

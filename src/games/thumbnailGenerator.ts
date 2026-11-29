@@ -1,7 +1,6 @@
 import { ARENA_HEIGHT, ARENA_WIDTH, type GameId, type GameSnapshot } from '../shared/types';
 import type { getGameGenre } from '../shared/games';
 import { preloadRenderer } from './rendererRegistry';
-import { createRenderFxState, renderGameSnapshot } from './renderers';
 
 type GameGenre = ReturnType<typeof getGameGenre>;
 
@@ -1070,9 +1069,10 @@ export function getStylizedGameThumbnail(
 
   const promise = runQueued<string | null>(async () => {
     try {
-      const [snap] = await Promise.all([
+      const [snap, , renderersMod] = await Promise.all([
         fetchDemoSnapshotWithRetry(gameId),
         preloadRenderer(gameId),
+        import('./renderers'),
       ]);
       if (!snap) return null;
 
@@ -1081,9 +1081,9 @@ export function getStylizedGameThumbnail(
       if (!srcCtx) return null;
 
       srcCtx.clearRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
-      const fx = createRenderFxState();
+      const fx = renderersMod.createRenderFxState();
       // Render the authentic in-game frame using the exact production canvas renderer
-      renderGameSnapshot(srcCtx, snap, fx, 'en');
+      renderersMod.renderGameSnapshot(srcCtx, snap, fx, 'en');
 
       const dataUrl = stylizeScreenshot(src, dst, gameId, accentHex, genre);
       if (dataUrl) {

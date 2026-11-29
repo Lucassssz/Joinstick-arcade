@@ -4,6 +4,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowRightLeft,
+  BarChart3,
   Bot,
   Check,
   ChevronDown,
@@ -19,6 +20,7 @@ import {
   Gamepad2,
   History,
   KeyRound,
+  Laptop,
   Library,
   Lock,
   LogOut,
@@ -41,6 +43,7 @@ import {
   Trash2,
   Unlock,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -49,22 +52,25 @@ import {
   clearOwnerAdminSession,
   closeActiveRoomByOwner,
   createGuestPass,
-  fetchHostAuthStatus,
   fetchOwnerAuditLog,
   fetchOwnerRoomsDashboard,
+  fetchOwnerSessions,
+  fetchOwnerStats,
   fetchPlatformConfig,
   forceEndMatchByOwner,
   HostAuthApiError,
   listGuestPasses,
+  revokeAllOwnerSessions,
   revokeGuestPass,
+  revokeOwnerSession,
   setPlatformPublicAccess,
   transferRoomHostByOwner,
   updateOwnerGameLibrary,
+  updateOwnerMaintenance,
   updateOwnerPlatformDefaults,
   useOwnerAdminSession,
   usePlatformConfig,
   usePublicAccessOpen,
-  verifyHostCode,
   type GuestPassMode,
   type GuestPassSummary,
   type OwnerActiveRoomSummary,
@@ -72,7 +78,9 @@ import {
   type OwnerAuditKind,
   type OwnerAuditResponse,
   type OwnerRoomsDashboard,
+  type OwnerSessionSummary,
   type PlatformDefaults,
+  type PlatformStatsDashboard,
   type RoomActivityEvent,
 } from '../lib/hostAuth';
 import { GAME_CATALOG, GAME_PACK_GROUPS, getGameMeta } from '../shared/games';
@@ -145,228 +153,6 @@ class OwnerSettingsErrorBoundary extends Component<OwnerBoundaryProps, OwnerBoun
   }
 }
 
-// =============================================================================
-// HostUnlockModal — Master PIN / Guest Pass Verification Modal
-// =============================================================================
-interface HostUnlockModalProps {
-  open: boolean;
-  target: 'host' | 'pocket' | 'passes';
-  onClose: () => void;
-  onUnlocked: () => void;
-}
-
-export function HostUnlockModal({ open, target, onClose, onUnlocked }: HostUnlockModalProps) {
-  const { t } = useLanguage();
-  const publicAccessOpen = usePublicAccessOpen();
-  const [loadingStatus, setLoadingStatus] = useState(false);
-  const [codeInput, setCodeInput] = useState('');
-  const [showPin, setShowPin] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const onUnlockedRef = useRef(onUnlocked);
-  onUnlockedRef.current = onUnlocked;
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  // If the Owner unlocks the platform on another device while this modal is open, unlock immediately
-  useEffect(() => {
-    if (!open || target === 'passes') return;
-    if (publicAccessOpen) {
-      onUnlockedRef.current();
-    }
-  }, [open, target, publicAccessOpen]);
-
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    setCodeInput('');
-    setShowPin(false);
-    setErrorMsg(null);
-    setLoadingStatus(true);
-    fetchHostAuthStatus()
-      .then((res) => {
-        if (cancelled) return;
-        if (res.publicAccessOpen && target !== 'passes') {
-          onUnlockedRef.current();
-        }
-      })
-      .catch(() => {
-        // Keep modal ready to verify against server
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingStatus(false);
-      });
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCloseRef.current();
-    };
-    window.addEventListener('keydown', onKeyDown);
-
-    return () => {
-      cancelled = true;
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open, target]);
-
-  if (!open) return null;
-
-  const isOwnerOnly = target === 'passes';
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (submitting) return;
-    const trimmed = codeInput.trim();
-    if (!trimmed) {
-      setErrorMsg(
-        isOwnerOnly
-          ? t('Enter your Owner Master PIN.', '请输入房主管理密码。')
-          : t('Enter your Master PIN or a Friend Guest Pass.', '请输入房主密码或访客临时口令。')
-      );
-      return;
-    }
-
-    setSubmitting(true);
-    setErrorMsg(null);
-    try {
-      await verifyHostCode(trimmed, { requireMaster: isOwnerOnly });
-      onUnlocked();
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : isOwnerOnly
-          ? t('Invalid Owner Master PIN.', '房主管理密码错误。')
-          : t('Invalid Master PIN or Guest Pass.', '密码或访客口令无效。')
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="pin-modal-title"
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-[#0B0E14]/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="max-w-md w-full rounded-3xl bg-[#151B26] border-2 border-[#2A354A] shadow-2xl p-6 sm:p-8 text-center"
-      >
-        <div
-          className={`w-14 h-14 rounded-2xl border flex items-center justify-center mx-auto mb-4 ${
-            isOwnerOnly
-              ? 'bg-[#00C2FF]/15 border-[#00C2FF]/40 text-[#00C2FF]'
-              : 'bg-[#FF4D2E]/20 border-[#FF4D2E]/40 text-[#FF4D2E]'
-          }`}
-        >
-          {isOwnerOnly ? <SlidersHorizontal className="w-7 h-7" /> : <Lock className="w-7 h-7" />}
-        </div>
-
-        <h2 id="pin-modal-title" className="font-display text-2xl font-extrabold text-white">
-          {isOwnerOnly
-            ? t('Owner Settings', '房主设置')
-            : target === 'pocket'
-            ? t('Unlock Pocket Mode', '解锁掌机开房模式')
-            : t('Unlock Host Monitor', '解锁大屏主持端')}
-        </h2>
-
-        <p className="mt-2 text-sm text-[#9CA3AF] leading-relaxed">
-          {isOwnerOnly
-            ? t(
-                'Enter your private Master PIN to open Owner Settings, monitor active rooms, share the platform, and manage access.',
-                '请输入你的房主管理密码以进入房主设置、监控活跃房间、分享平台及管理访客权限。'
-              )
-            : target === 'pocket'
-            ? t(
-                'Enter your private Master PIN or a temporary Friend Guest Pass (e.g. GP-XXXX-XXXX).',
-                '请输入你的房主管理密码，或朋友分享的访客临时口令（如 GP-XXXX-XXXX）。'
-              )
-            : t(
-                'Enter your private Master PIN or a temporary Friend Guest Pass to open a room.',
-                '请输入你的房主管理密码，或输入访客临时口令来创建游戏房间。'
-              )}
-        </p>
-
-        {loadingStatus ? (
-          <div className="py-8 text-xs text-[#9CA3AF]">
-            {t('Checking security status...', '正在验证安全配置...')}
-          </div>
-        ) : (
-          <form onSubmit={handleSubmit} className="mt-6 space-y-3.5">
-            <div className="relative">
-              <input
-                type={isOwnerOnly && !showPin ? 'password' : 'text'}
-                maxLength={24}
-                value={codeInput}
-                onChange={(e) => {
-                  setCodeInput(e.target.value);
-                  setErrorMsg(null);
-                }}
-                placeholder={
-                  isOwnerOnly
-                    ? '••••••••'
-                    : t('PIN or GP-XXXX-XXXX', '输入密码或访客口令')
-                }
-                autoFocus
-                autoComplete="off"
-                aria-label={
-                  isOwnerOnly
-                    ? t('Owner Master PIN', '房主管理密码')
-                    : t('Master PIN or Guest Pass', '管理密码或访客口令')
-                }
-                className={`w-full h-14 rounded-xl bg-[#0B0E14] border border-[#2A354A] focus:border-[#00C2FF] focus:outline-none font-mono text-lg sm:text-xl font-bold text-center text-white placeholder:text-[#4B5563] ${
-                  isOwnerOnly
-                    ? showPin
-                      ? 'pl-11 pr-11 tracking-[0.2em]'
-                      : 'pl-11 pr-11 tracking-[0.35em]'
-                    : 'px-4 tracking-[0.14em] uppercase'
-                }`}
-              />
-              {isOwnerOnly && (
-                <button
-                  type="button"
-                  onClick={() => setShowPin((prev) => !prev)}
-                  aria-label={showPin ? t('Hide PIN', '隐藏密码') : t('Show PIN', '显示密码')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 h-9 w-9 rounded-lg text-[#9CA3AF] hover:text-white hover:bg-[#1E2636] flex items-center justify-center cursor-pointer transition-colors"
-                >
-                  {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              )}
-            </div>
-
-            {errorMsg && (
-              <div className="rounded-xl bg-[#FF4D2E]/15 border border-[#FF4D2E]/40 px-3 py-2 text-xs font-semibold text-[#FF9B8A]">
-                {errorMsg}
-              </div>
-            )}
-
-            <div className="flex items-center gap-3 pt-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="flex-1 h-12 rounded-xl bg-[#1E2636] hover:bg-[#273145] text-sm font-bold text-white cursor-pointer transition-colors"
-              >
-                {t('Cancel', '取消')}
-              </button>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="tactile-btn flex-1 h-12 rounded-xl text-sm font-bold cursor-pointer disabled:opacity-60 bg-[#FF4D2E] hover:bg-[#FF6145] text-white shadow-[0_3px_0_#B82E17]"
-              >
-                {submitting ? t('Verifying...', '验证中...') : t('Unlock', '解锁进入')}
-              </button>
-            </div>
-          </form>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// =============================================================================
 // Safe Formatting & Lookup Helpers
 // =============================================================================
 interface GuestPassManagerModalProps {
@@ -508,6 +294,30 @@ export function GuestPassManagerModal({
   const [savingDefaults, setSavingDefaults] = useState(false);
   const [defaultsSavedMsg, setDefaultsSavedMsg] = useState<string | null>(null);
 
+  // Insights Stats State (Job A1)
+  const [statsData, setStatsData] = useState<PlatformStatsDashboard>({
+    totalToday: 0,
+    totalLast7Days: 0,
+    dailyTotals: {},
+    byGame: {},
+    topGames: [],
+    zeroFinishGames: [],
+  });
+  const [loadingStats, setLoadingStats] = useState(false);
+
+  // Maintenance Mode State (Job A3)
+  const [maintDraftEn, setMaintDraftEn] = useState(platformConfig.maintenance.messageEn);
+  const [maintDraftZh, setMaintDraftZh] = useState(platformConfig.maintenance.messageZh);
+  const [savingMaintenance, setSavingMaintenance] = useState(false);
+  const [maintenanceSavedMsg, setMaintenanceSavedMsg] = useState<string | null>(null);
+
+  // Owner Sessions State (Job A2)
+  const [ownerSessions, setOwnerSessions] = useState<OwnerSessionSummary[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(false);
+  const [revokingSessionJti, setRevokingSessionJti] = useState<string | null>(null);
+  const [confirmSignOutAll, setConfirmSignOutAll] = useState(false);
+  const [revokingAllSessions, setRevokingAllSessions] = useState(false);
+
   // Access, Sharing & Guest Passes State
   const [passes, setPasses] = useState<GuestPassSummary[]>([]);
   const [loadingPasses, setLoadingPasses] = useState(false);
@@ -549,6 +359,7 @@ export function GuestPassManagerModal({
   const mountedRef = useRef(true);
   const copyTimerRef = useRef<number | null>(null);
   const defaultsSavedTimerRef = useRef<number | null>(null);
+  const maintSavedTimerRef = useRef<number | null>(null);
   const langRef = useRef(lang);
   langRef.current = lang;
   const onCloseRef = useRef(onClose);
@@ -567,6 +378,10 @@ export function GuestPassManagerModal({
       if (defaultsSavedTimerRef.current !== null) {
         window.clearTimeout(defaultsSavedTimerRef.current);
         defaultsSavedTimerRef.current = null;
+      }
+      if (maintSavedTimerRef.current !== null) {
+        window.clearTimeout(maintSavedTimerRef.current);
+        maintSavedTimerRef.current = null;
       }
     };
   }, []);
@@ -648,6 +463,60 @@ export function GuestPassManagerModal({
     }
   }, []);
 
+  const refreshStats = useCallback(async (silent = false) => {
+    if (!mountedRef.current) return;
+    if (!silent) setLoadingStats(true);
+    try {
+      const res = await fetchOwnerStats();
+      if (!mountedRef.current) return;
+      setStatsData(res);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err instanceof HostAuthApiError && err.isAuthError) {
+        setErrorMsg(null);
+        return;
+      }
+      if (!silent) {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : langRef.current === 'zh'
+            ? '加载游戏数据统计失败'
+            : 'Failed to load match insights'
+        );
+      }
+    } finally {
+      if (mountedRef.current && !silent) setLoadingStats(false);
+    }
+  }, []);
+
+  const refreshSessions = useCallback(async (silent = false) => {
+    if (!mountedRef.current) return;
+    if (!silent) setLoadingSessions(true);
+    try {
+      const list = await fetchOwnerSessions();
+      if (!mountedRef.current) return;
+      setOwnerSessions(list);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err instanceof HostAuthApiError && err.isAuthError) {
+        setErrorMsg(null);
+        return;
+      }
+      if (!silent) {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : langRef.current === 'zh'
+            ? '加载管理员会话列表失败'
+            : 'Failed to load owner sessions'
+        );
+      }
+    } finally {
+      if (mountedRef.current && !silent) setLoadingSessions(false);
+    }
+  }, []);
+
   const refreshAuditLog = useCallback(async (silent = false) => {
     if (!mountedRef.current) return;
     if (!silent) setLoadingAudit(true);
@@ -703,12 +572,22 @@ export function GuestPassManagerModal({
     setConfirmTransferCode(null);
     setDrawerNotice(null);
     setDefaultsSavedMsg(null);
+    setMaintenanceSavedMsg(null);
+    setConfirmSignOutAll(false);
     setRevokingPassId(null);
     void refreshPasses();
     void refreshDashboard(false);
+    void refreshStats(false);
+    void refreshSessions(false);
     void refreshAuditLog(false);
-    void fetchPlatformConfig().catch(() => {});
-  }, [open, isMasterAuthenticated, refreshPasses, refreshDashboard, refreshAuditLog]);
+    void fetchPlatformConfig()
+      .then((cfg) => {
+        if (!mountedRef.current) return;
+        setMaintDraftEn(cfg.maintenance.messageEn);
+        setMaintDraftZh(cfg.maintenance.messageZh);
+      })
+      .catch(() => {});
+  }, [open, isMasterAuthenticated, refreshPasses, refreshDashboard, refreshStats, refreshSessions, refreshAuditLog]);
 
   // Auto-poll active rooms & live activity every 3 seconds while Owner Settings is open
   useEffect(() => {
@@ -1032,6 +911,94 @@ export function GuestPassManagerModal({
     }
   };
 
+  const handleSaveMaintenance = async (nextEnabled?: boolean) => {
+    if (savingMaintenance) return;
+    setSavingMaintenance(true);
+    setErrorMsg(null);
+    setMaintenanceSavedMsg(null);
+    try {
+      const targetEnabled =
+        typeof nextEnabled === 'boolean' ? nextEnabled : platformConfig.maintenance.enabled;
+      const updated = await updateOwnerMaintenance({
+        enabled: targetEnabled,
+        messageEn: maintDraftEn,
+        messageZh: maintDraftZh,
+      });
+      if (!mountedRef.current) return;
+      setMaintDraftEn(updated.maintenance.messageEn);
+      setMaintDraftZh(updated.maintenance.messageZh);
+      setMaintenanceSavedMsg(
+        updated.maintenance.enabled
+          ? t('Maintenance mode enabled.', '维护模式已开启。')
+          : t('Maintenance settings saved.', '维护设置已保存。')
+      );
+      if (maintSavedTimerRef.current !== null) {
+        window.clearTimeout(maintSavedTimerRef.current);
+      }
+      maintSavedTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setMaintenanceSavedMsg(null);
+        maintSavedTimerRef.current = null;
+      }, 2400);
+      void refreshAuditLog(true);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (!(err instanceof HostAuthApiError && err.isAuthError)) {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : t('Failed to update maintenance mode.', '更新维护模式失败。')
+        );
+      }
+    } finally {
+      if (mountedRef.current) setSavingMaintenance(false);
+    }
+  };
+
+  const handleRevokeSession = async (jti: string) => {
+    if (revokingSessionJti || revokingAllSessions) return;
+    setRevokingSessionJti(jti);
+    setErrorMsg(null);
+    try {
+      const res = await revokeOwnerSession(jti);
+      if (!mountedRef.current) return;
+      if (!res.revokedCurrent) {
+        await refreshSessions(false);
+        void refreshAuditLog(true);
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (!(err instanceof HostAuthApiError && err.isAuthError)) {
+        setErrorMsg(
+          err instanceof Error ? err.message : t('Failed to revoke session.', '撤销会话失败。')
+        );
+      }
+    } finally {
+      if (mountedRef.current) setRevokingSessionJti(null);
+    }
+  };
+
+  const handleRevokeAllSessions = async () => {
+    if (revokingAllSessions || revokingSessionJti) return;
+    setRevokingAllSessions(true);
+    setErrorMsg(null);
+    try {
+      await revokeAllOwnerSessions();
+      if (!mountedRef.current) return;
+      setConfirmSignOutAll(false);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (!(err instanceof HostAuthApiError && err.isAuthError)) {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : t('Failed to sign out all devices.', '全设备注销失败。')
+        );
+      }
+    } finally {
+      if (mountedRef.current) setRevokingAllSessions(false);
+    }
+  };
+
   const handleGeneratePlatformShareMessage = (targetLang: 'en' | 'zh' = platformShareLang) => {
     const appUrl = typeof window !== 'undefined' ? window.location.origin : '';
     const totalGames = Math.max(0, GAME_CATALOG.length - platformConfig.disabledGameIds.length);
@@ -1340,6 +1307,14 @@ export function GuestPassManagerModal({
         return <Square className="w-3.5 h-3.5 text-[#FFB800]" />;
       case 'host-transferred':
         return <ArrowRightLeft className="w-3.5 h-3.5 text-[#A855F7]" />;
+      case 'session-revoked':
+        return <LogOut className="w-3.5 h-3.5 text-[#FFB800]" />;
+      case 'sessions-revoked-all':
+        return <ShieldAlert className="w-3.5 h-3.5 text-[#FF4D2E]" />;
+      case 'maintenance-on':
+        return <Wrench className="w-3.5 h-3.5 text-[#FFB800]" />;
+      case 'maintenance-off':
+        return <Check className="w-3.5 h-3.5 text-[#10D98B]" />;
       default:
         return <History className="w-3.5 h-3.5 text-[#9CA3AF]" />;
     }
@@ -1390,12 +1365,16 @@ export function GuestPassManagerModal({
                     </h2>
                     <span
                       className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
-                        publicAccessOpen
+                        platformConfig.maintenance.enabled
+                          ? 'bg-[#FFB800]/15 text-[#FFB800] border-[#FFB800]/45'
+                          : publicAccessOpen
                           ? 'bg-[#10D98B]/15 text-[#10D98B] border-[#10D98B]/40'
                           : 'bg-[#FF4D2E]/15 text-[#FF9B8A] border-[#FF4D2E]/35'
                       }`}
                     >
-                      {publicAccessOpen
+                      {platformConfig.maintenance.enabled
+                        ? t('Maintenance', '维护中')
+                        : publicAccessOpen
                         ? t('Platform Open', '全员开放中')
                         : t('Invite Only', '邀请码模式')}
                     </span>
@@ -1509,6 +1488,7 @@ export function GuestPassManagerModal({
                   onClick={() => {
                     setActiveTab('rooms');
                     setErrorMsg(null);
+                    void refreshStats(true);
                   }}
                   className={`h-10 px-2 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                     activeTab === 'rooms'
@@ -1573,6 +1553,7 @@ export function GuestPassManagerModal({
                     setActiveTab('security');
                     setErrorMsg(null);
                     setPinErrorMsg(null);
+                    void refreshSessions(false);
                     void refreshAuditLog(false);
                   }}
                   className={`h-10 px-2 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
@@ -2009,6 +1990,120 @@ export function GuestPassManagerModal({
                         </div>
                       )}
                     </div>
+
+                    {/* Platform Insights Counters (Job A1) */}
+                    <div className="rounded-2xl bg-[#10141D] border border-[#222B3B] p-4 space-y-3.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <BarChart3 className="w-4 h-4 text-[#FFB800]" />
+                          <span className="text-xs font-extrabold uppercase tracking-wider text-white">
+                            {t('Insights', '游玩统计')}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void refreshStats(false)}
+                          disabled={loadingStats}
+                          className="h-7 px-2.5 rounded-lg bg-[#1E2636] hover:bg-[#273145] border border-[#2C374C] text-[11px] font-bold text-[#00C2FF] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${loadingStats ? 'animate-spin' : ''}`} />
+                          <span>{t('Refresh', '刷新')}</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="rounded-xl bg-[#151B28] border border-[#242E42] p-3">
+                          <div className="text-[11px] font-semibold text-[#9CA3AF]">
+                            {t('Matches Today (UTC)', '今日对局（UTC）')}
+                          </div>
+                          <div className="font-display text-2xl font-extrabold text-[#FFB800] mt-0.5">
+                            {statsData.totalToday}
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-[#151B28] border border-[#242E42] p-3">
+                          <div className="text-[11px] font-semibold text-[#9CA3AF]">
+                            {t('Last 7 Days', '近 7 天对局')}
+                          </div>
+                          <div className="font-display text-2xl font-extrabold text-[#00C2FF] mt-0.5">
+                            {statsData.totalLast7Days}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Zero-Finish Early Warning List */}
+                      {statsData.zeroFinishGames.length > 0 && (
+                        <div className="rounded-xl bg-[#FFB800]/10 border border-[#FFB800]/40 p-3 space-y-1.5">
+                          <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#FFD166]">
+                            <AlertTriangle className="w-3.5 h-3.5 text-[#FFB800] shrink-0" />
+                            <span>
+                              {t(
+                                'Started with 0 finishes (possible broken games):',
+                                '仅开局未完成的游戏（建议检查是否异常）：'
+                              )}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {statsData.zeroFinishGames.slice(0, 8).map((item) => (
+                              <span
+                                key={item.gameId}
+                                className="px-2 py-0.5 rounded-md bg-[#161C28] border border-[#FFB800]/35 text-[11px] font-semibold text-[#FDE68A]"
+                              >
+                                {safeResolveGameName(item.gameId, lang)} · {item.started}{' '}
+                                {t('starts', '次开局')}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Top 10 Games by Finished Count */}
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-[#9CA3AF]">
+                          {t('Top 10 Games by Finishes', '完局数 Top 10 游戏')}
+                        </div>
+                        {loadingStats && statsData.topGames.length === 0 ? (
+                          <div className="text-xs text-[#6B7280] py-3 text-center">
+                            {t('Loading insights...', '正在加载统计数据...')}
+                          </div>
+                        ) : statsData.topGames.length === 0 ? (
+                          <div className="rounded-xl bg-[#0D1119] border border-[#1E2636] p-3 text-center text-xs text-[#6B7280]">
+                            {t(
+                              'No room matches recorded yet. Play a match to populate insights.',
+                              '暂未记录到房间对局，完成一场游戏后将在此展示统计。'
+                            )}
+                          </div>
+                        ) : (
+                          <div className="rounded-xl bg-[#0D1119] border border-[#1E2636] divide-y divide-[#1A2130]">
+                            {statsData.topGames.map((row, idx) => (
+                              <div
+                                key={row.gameId}
+                                className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="font-mono text-[11px] font-black text-[#6B7280] w-5 shrink-0">
+                                    #{idx + 1}
+                                  </span>
+                                  <span className="font-semibold text-white truncate">
+                                    {safeResolveGameName(row.gameId, lang)}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2.5 shrink-0 font-mono text-[11px]">
+                                  <span className="text-[#9CA3AF]">
+                                    {row.started} {t('start', '开')}
+                                  </span>
+                                  <span className="text-[#10D98B] font-bold">
+                                    {row.finished} {t('fin', '完')}
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded bg-[#161C28] border border-[#242E42] text-[#00C2FF] font-bold min-w-[42px] text-center">
+                                    {row.completionRate}%
+                                  </span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -2297,6 +2392,141 @@ export function GuestPassManagerModal({
                 {/* ========================================================= */}
                 {activeTab === 'access' && (
                   <div className="space-y-4">
+                    {/* Maintenance Mode Control (Job A3) */}
+                    <div
+                      className={`rounded-2xl border-2 p-4 space-y-3.5 transition-colors ${
+                        platformConfig.maintenance.enabled
+                          ? 'bg-[#FFB800]/10 border-[#FFB800]/55'
+                          : 'bg-[#10141D] border-[#2A354A]'
+                      }`}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div
+                            className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${
+                              platformConfig.maintenance.enabled
+                                ? 'bg-[#FFB800]/20 border-[#FFB800]/55 text-[#FFB800]'
+                                : 'bg-[#1E2636] border-[#2C374C] text-[#9CA3AF]'
+                            }`}
+                          >
+                            <Wrench className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-extrabold uppercase tracking-wider text-white">
+                                {t('Maintenance Mode', '维护模式')}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                                  platformConfig.maintenance.enabled
+                                    ? 'bg-[#FFB800]/20 text-[#FFD166] border-[#FFB800]/45'
+                                    : 'bg-[#1E2636] text-[#9CA3AF] border-[#2C374C]'
+                                }`}
+                              >
+                                {platformConfig.maintenance.enabled
+                                  ? t('Active · New Rooms Paused', '开启中 · 暂停新建房间')
+                                  : t('Off', '未开启')}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#9CA3AF] mt-1 leading-relaxed">
+                              {t(
+                                'Pauses creating new rooms with your custom notice. Rooms already running stay unaffected.',
+                                '开启后将暂停创建新房间并向访客展示下方公告，进行中的房间完全不受影响。'
+                              )}
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={platformConfig.maintenance.enabled}
+                          disabled={savingMaintenance}
+                          onClick={() =>
+                            void handleSaveMaintenance(!platformConfig.maintenance.enabled)
+                          }
+                          className={`tactile-btn h-10 px-4 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
+                            platformConfig.maintenance.enabled
+                              ? 'bg-[#10D98B] hover:bg-[#22E89B] text-[#071A12] shadow-[0_3px_0_#0A915D]'
+                              : 'bg-[#FFB800] hover:bg-[#FFC933] text-[#14120B] shadow-[0_3px_0_#B37F00]'
+                          }`}
+                        >
+                          <Wrench className="w-3.5 h-3.5" />
+                          <span>
+                            {savingMaintenance
+                              ? t('Saving...', '保存中...')
+                              : platformConfig.maintenance.enabled
+                              ? t('End Maintenance', '关闭维护模式')
+                              : t('Enable Maintenance', '开启维护模式')}
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="owner-maint-en"
+                            className="text-[11px] font-bold text-[#CBD5E1]"
+                          >
+                            {t('English Notice', '英文公告')}
+                          </label>
+                          <input
+                            id="owner-maint-en"
+                            type="text"
+                            maxLength={200}
+                            value={maintDraftEn}
+                            onChange={(e) => {
+                              setMaintDraftEn(e.target.value);
+                              setMaintenanceSavedMsg(null);
+                            }}
+                            placeholder="Back soon — updating the arcade."
+                            className="w-full h-9 px-3 rounded-xl bg-[#0D1119] border border-[#2A354A] focus:border-[#FFB800] focus:outline-none text-xs text-white placeholder:text-[#6B7280]"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="owner-maint-zh"
+                            className="text-[11px] font-bold text-[#CBD5E1]"
+                          >
+                            {t('Chinese Notice', '中文公告')}
+                          </label>
+                          <input
+                            id="owner-maint-zh"
+                            type="text"
+                            maxLength={200}
+                            value={maintDraftZh}
+                            onChange={(e) => {
+                              setMaintDraftZh(e.target.value);
+                              setMaintenanceSavedMsg(null);
+                            }}
+                            placeholder="马上回来 — 正在更新游戏。"
+                            className="w-full h-9 px-3 rounded-xl bg-[#0D1119] border border-[#2A354A] focus:border-[#FFB800] focus:outline-none text-xs text-white placeholder:text-[#6B7280]"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        {maintenanceSavedMsg ? (
+                          <span className="text-[11px] font-bold text-[#10D98B] inline-flex items-center gap-1">
+                            <Check className="w-3.5 h-3.5" />
+                            {maintenanceSavedMsg}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-[#6B7280]">
+                            {t('Messages are shown on room creation screens.', '公告内容会展示在创建房间入口处。')}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={savingMaintenance}
+                          onClick={() => void handleSaveMaintenance()}
+                          className="h-8 px-3.5 rounded-lg bg-[#1E2636] hover:bg-[#273145] border border-[#2F3A4F] text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+                        >
+                          {t('Save Maintenance Messages', '保存维护公告')}
+                        </button>
+                      </div>
+                    </div>
+
                     {/* Whole-Platform Public Access Toggle */}
                     <div
                       className={`rounded-2xl border-2 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 transition-colors ${
@@ -3220,6 +3450,132 @@ export function GuestPassManagerModal({
                           ))}
                         </div>
                       )}
+                    </div>
+
+                    {/* Active Owner Sessions List (Job A2) */}
+                    <div className="rounded-2xl bg-[#10141D] border border-[#263146] p-4 sm:p-5 space-y-3">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <Laptop className="w-4 h-4 text-[#00C2FF]" />
+                          <h3 className="text-xs font-extrabold uppercase tracking-wider text-white">
+                            {t('Sessions', '活跃管理员会话')}
+                          </h3>
+                          <span className="px-1.5 py-0.5 rounded-md bg-[#1E2636] text-[10px] font-bold text-[#D1D5DB]">
+                            {ownerSessions.length}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void refreshSessions(false)}
+                          disabled={loadingSessions}
+                          className="h-8 px-3 rounded-lg bg-[#1E2636] hover:bg-[#273145] border border-[#2C374C] text-xs font-bold text-[#00C2FF] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition-colors"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${loadingSessions ? 'animate-spin' : ''}`}
+                          />
+                          <span>{t('Refresh', '刷新')}</span>
+                        </button>
+                      </div>
+
+                      {loadingSessions && ownerSessions.length === 0 ? (
+                        <div className="py-4 text-center text-xs text-[#9CA3AF]">
+                          {t('Loading sessions...', '正在加载会话...')}
+                        </div>
+                      ) : ownerSessions.length === 0 ? (
+                        <div className="rounded-xl bg-[#0D1119] border border-[#1E2636] p-3.5 text-center text-xs text-[#6B7280]">
+                          {t('No active owner sessions tracked.', '暂无活跃管理员会话。')}
+                        </div>
+                      ) : (
+                        <div className="space-y-2 max-h-60 overflow-y-auto arcade-scrollbar pr-1">
+                          {ownerSessions.map((s) => {
+                            const isRevoking = revokingSessionJti === s.jti;
+                            return (
+                              <div
+                                key={s.jti}
+                                className="rounded-xl bg-[#0D1119] border border-[#1E2636] px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-xs font-bold text-white truncate">
+                                      {s.userAgentSummary}
+                                    </span>
+                                    {s.isCurrent && (
+                                      <span className="px-2 py-0.5 rounded-md bg-[#10D98B]/15 border border-[#10D98B]/40 text-[10px] font-bold text-[#10D98B]">
+                                        {t('This device', '当前设备')}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-[#6B7280] flex flex-wrap items-center gap-x-2">
+                                    <span>
+                                      {t('Issued', '签发')}: {safeFormatLocaleDateTime(s.issuedAt)}
+                                    </span>
+                                    <span>·</span>
+                                    <span>
+                                      {t('Expires', '过期')}: {safeFormatLocaleDateTime(s.expiresAt)}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  disabled={Boolean(revokingSessionJti) || revokingAllSessions}
+                                  onClick={() => void handleRevokeSession(s.jti)}
+                                  className="h-8 px-2.5 rounded-lg bg-[#2A191B] hover:bg-[#FF4D2E] border border-[#FF4D2E]/40 text-[#FF9B8A] hover:text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50 transition-colors"
+                                >
+                                  <LogOut className="w-3.5 h-3.5" />
+                                  <span>
+                                    {isRevoking
+                                      ? t('Revoking...', '注销中...')
+                                      : t('Revoke', '注销')}
+                                  </span>
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Sign Out Everywhere */}
+                      <div className="pt-2 border-t border-[#1D2535] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <span className="text-[11px] text-[#9CA3AF]">
+                          {t(
+                            'Revoke every active Owner Settings session across all devices, including this one.',
+                            '强制注销包括本设备在内的全部管理员会话。'
+                          )}
+                        </span>
+                        {confirmSignOutAll ? (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={revokingAllSessions}
+                              onClick={() => void handleRevokeAllSessions()}
+                              className="h-9 px-3.5 rounded-xl bg-[#FF4D2E] hover:bg-[#FF6145] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                            >
+                              {revokingAllSessions
+                                ? t('Signing out...', '正在注销...')
+                                : t('Confirm Sign Out All', '确认全部注销')}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={revokingAllSessions}
+                              onClick={() => setConfirmSignOutAll(false)}
+                              className="h-9 px-3 rounded-xl bg-[#1E2636] hover:bg-[#273145] text-xs font-bold text-[#D1D5DB] cursor-pointer"
+                            >
+                              {t('Cancel', '取消')}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={revokingAllSessions || Boolean(revokingSessionJti)}
+                            onClick={() => setConfirmSignOutAll(true)}
+                            className="h-9 px-3.5 rounded-xl bg-[#2A191B] hover:bg-[#FF4D2E] border border-[#FF4D2E]/45 text-[#FF9B8A] hover:text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-colors"
+                          >
+                            <ShieldAlert className="w-3.5 h-3.5" />
+                            <span>{t('Sign out everywhere', '在所有设备退出登录')}</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {/* Owner Session Sign Out Card */}

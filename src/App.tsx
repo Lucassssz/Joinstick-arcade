@@ -1,14 +1,38 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { GameId } from './shared/types';
 import { LandingView } from './components/LandingView';
-import { HostMonitor } from './components/HostMonitor';
 import { PhoneController } from './components/PhoneController';
-import { TutorialView } from './components/TutorialView';
-import { RuleChatbotFloatingButton } from './components/RuleChatbotDrawer';
-import { LanguageProvider } from './lib/i18n';
+import { RuleChatbotFloatingButton } from './components/RuleChatbotFloatingButton';
+import { LanguageProvider, useLanguage } from './lib/i18n';
 import { arcadeAudio } from './lib/audio';
 import { fetchPlatformConfig } from './lib/hostAuth';
+import { loadHostMonitor, loadTutorialView } from './lib/lazyPreload';
+
+const HostMonitor = lazy(() =>
+  loadHostMonitor().then((m) => ({ default: m.HostMonitor }))
+);
+const TutorialView = lazy(() =>
+  loadTutorialView().then((m) => ({ default: m.TutorialView }))
+);
+
+function ViewLoadingFallback() {
+  const { t } = useLanguage();
+  return (
+    <div className="min-h-dvh bg-[#121419] text-[#F4F6FA] flex flex-col items-center justify-center p-6">
+      <div className="relative mb-4 flex items-center justify-center" role="status" aria-live="polite">
+        <div
+          aria-hidden="true"
+          className="w-12 h-12 rounded-full border-4 border-[#262C38] border-t-[#00C2FF] border-r-[#00C2FF]/35 animate-spin"
+        />
+        <span className="sr-only">{t('Loading view...', '正在加载页面...')}</span>
+      </div>
+      <div className="text-sm font-semibold text-[#9CA3AF]">
+        {t('Loading Cloostick Arcade...', '正在加载 Cloostick 街机...')}
+      </div>
+    </div>
+  );
+}
 
 type AppMode = 'landing' | 'host' | 'controller' | 'pocket' | 'tutorial';
 
@@ -195,7 +219,9 @@ export default function App() {
               className="min-h-dvh w-full will-change-[opacity]"
             >
               {mode === 'host' ? (
-                <HostMonitor initialGameId={preferredGameId} onExit={navigateHome} />
+                <Suspense fallback={<ViewLoadingFallback />}>
+                  <HostMonitor initialGameId={preferredGameId} onExit={navigateHome} />
+                </Suspense>
               ) : mode === 'pocket' ? (
                 <PhoneController
                   initialMode="pocket"
@@ -208,13 +234,15 @@ export default function App() {
                   onExit={navigateHome}
                 />
               ) : mode === 'tutorial' ? (
-                <TutorialView
-                  onBack={navigateHome}
-                  onHostRoom={handleHostRoom}
-                  onStartPocket={handleStartPocket}
-                  onJoinController={handleJoinController}
-                  onOpenGuideBot={() => openGuideBot()}
-                />
+                <Suspense fallback={<ViewLoadingFallback />}>
+                  <TutorialView
+                    onBack={navigateHome}
+                    onHostRoom={handleHostRoom}
+                    onStartPocket={handleStartPocket}
+                    onJoinController={handleJoinController}
+                    onOpenGuideBot={() => openGuideBot()}
+                  />
+                </Suspense>
               ) : (
                 <LandingView
                   onHostRoom={handleHostRoom}

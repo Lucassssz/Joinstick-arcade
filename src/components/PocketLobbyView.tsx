@@ -54,7 +54,8 @@ import { getJoinUrl } from '../lib/ws';
 import { copyRoomInvite, shareRoomInvite } from '../lib/shareInvite';
 import { GameThumbnail } from './GameThumbnail';
 import { PlayerAvatar } from './PlayerAvatar';
-import { RuleChatbotDrawer } from './RuleChatbotDrawer';
+import { LazyRuleChatbotDrawer } from './LazyRuleChatbotDrawer';
+import { preloadRuleChatbotDrawer } from '../lib/lazyPreload';
 import { usePlatformConfig } from '../lib/hostAuth';
 
 const DIFFICULTY_CYCLE: BotDifficulty[] = ['chill', 'arcade', 'spicy'];
@@ -631,6 +632,8 @@ export function PocketLobbyView({
 
           <button
             type="button"
+            onMouseEnter={preloadRuleChatbotDrawer}
+            onPointerDown={preloadRuleChatbotDrawer}
             onClick={() => setRuleBotOpen(true)}
             aria-label={t('Guide Bot', '平台助手')}
             title={t('Guide Bot', '平台助手')}
@@ -1073,7 +1076,7 @@ export function PocketLobbyView({
         </div>
       </div>
 
-      <RuleChatbotDrawer
+      <LazyRuleChatbotDrawer
         isOpen={ruleBotOpen}
         onClose={() => setRuleBotOpen(false)}
         activeGameId={room.selectedGameId}

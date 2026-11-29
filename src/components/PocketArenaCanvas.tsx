@@ -9,7 +9,7 @@ import {
   type RoomStatus,
 } from '../shared/types';
 import { useLanguage } from '../lib/i18n';
-import { renderGameSnapshot, type RenderFxState } from '../games/renderers';
+import { createRenderFxState, renderGameSnapshot, type RenderFxState } from '../games/renderers';
 import type { LocalPaddlePrediction } from '../games/arcadeMotion';
 import { isGameRendererReady, preloadRenderer } from '../games/rendererRegistry';
 
@@ -18,7 +18,7 @@ interface PocketArenaCanvasProps {
   status: RoomStatus;
   snapshotRef: MutableRefObject<GameSnapshot | null>;
   competitiveRef: MutableRefObject<CompetitiveSnapshot | null>;
-  fxRef: MutableRefObject<RenderFxState>;
+  fxRef: MutableRefObject<RenderFxState | null>;
   tickVersion: number;
   className?: string;
   frameClassName?: string;
@@ -310,6 +310,9 @@ export function PocketArenaCanvas({
         if (!hasSnapshot) setHasSnapshot(true);
         const ctx = canvas.getContext('2d');
         if (ctx) {
+          if (!fxRef.current) {
+            fxRef.current = createRenderFxState();
+          }
           fxRef.current.localPrediction =
             status === 'PLAYING' ? (localPredictionRef?.current ?? null) : null;
           renderGameSnapshot(

@@ -53,6 +53,7 @@ import {
   Waves,
   WifiOff,
   Wind,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
@@ -67,11 +68,17 @@ import {
 import { EasyArrowsDeck, SwipeTrackpadDeck } from './GamePadDecks';
 import { DirectArenaTouchDeck, SketchNormalDeck } from './DirectArenaTouchDeck';
 import { FrenzyBannerOverlay } from './FrenzyBannerOverlay';
-import { PocketArenaCanvas } from './PocketArenaCanvas';
-import { PocketLobbyView } from './PocketLobbyView';
+import { LazyPocketArenaCanvas } from './LazyPocketArenaCanvas';
+import { LazyPocketLobbyView } from './LazyPocketLobbyView';
 import { PocketRulesBanner } from './PocketRulesBanner';
 import { PhoneMatchOutcomeOverlay } from './PhoneMatchOutcomeOverlay';
-import { RuleChatbotDrawer } from './RuleChatbotDrawer';
+import { LazyRuleChatbotDrawer } from './LazyRuleChatbotDrawer';
+import {
+  preloadCardControllerDeck,
+  preloadPocketArenaCanvas,
+  preloadPocketLobbyView,
+  preloadRuleChatbotDrawer,
+} from '../lib/lazyPreload';
 import {
   ArcadePadMode,
   getGamePadProfile,
@@ -95,9 +102,10 @@ import {
   TEAM_MODE_OPTIONS,
   type TeamId,
 } from '../shared/party';
-import { CardControllerDeck, type PocketCardSituation } from './CardControllerDeck';
+import type { PocketCardSituation } from './CardControllerDeck';
+import { LazyCardControllerDeck } from './LazyCardControllerDeck';
 import { PhoneControllerDemo } from './PhoneControllerDemo';
-import { createRenderFxState } from '../games/renderers';
+import type { RenderFxState } from '../games/renderers';
 import type { LocalPaddlePrediction } from '../games/arcadeMotion';
 import { isGameRendererReady, preloadRenderer } from '../games/rendererRegistry';
 import { arcadeAudio } from '../lib/audio';
@@ -121,7 +129,10 @@ import {
   clearHostAuthSession,
   consumeGuestSingleUseTokenLocally,
   fetchHostAuthStatus,
+  fetchPlatformConfig,
   getHostAuthToken,
+  getMaintenanceMessage,
+  getPlatformConfig,
   getPublicAccessOpen,
   setPublicAccessOpenLocally,
   useHostAuthSession,
@@ -687,6 +698,8 @@ export function PhoneController({
   onExit,
 }: PhoneControllerProps) {
   const { lang, t } = useLanguage();
+  const langRef = useRef(lang);
+  langRef.current = lang;
   const [entryMode, setEntryMode] = useState<'join' | 'pocket'>(() =>
     initialRoomCode.trim().length === 4 ? 'join' : initialMode
   );
@@ -704,6 +717,8 @@ export function PhoneController({
 
   useEffect(() => {
     if (entryMode !== 'pocket') return;
+    preloadPocketLobbyView();
+    preloadPocketArenaCanvas();
     void fetchHostAuthStatus().catch(() => {});
   }, [entryMode]);
 
@@ -796,7 +811,7 @@ export function PhoneController({
 
   const latestSnapshotRef = useRef<GameSnapshot | null>(null);
   const latestCompetitiveRef = useRef<CompetitiveSnapshot | null>(null);
-  const fxRef = useRef(createRenderFxState());
+  const fxRef = useRef<RenderFxState | null>(null);
   const localPredictionRef = useRef<LocalPaddlePrediction | null>(null);
   const hasPocketSnapRef = useRef<boolean>(false);
   const lastPocketHudBumpRef = useRef<number>(0);
@@ -867,6 +882,15 @@ export function PhoneController({
   useEffect(() => {
     roomRef.current = room;
   }, [room]);
+  useEffect(() => {
+    if (room?.roomMode === 'pocket') {
+      preloadPocketLobbyView();
+      preloadPocketArenaCanvas();
+    }
+    if (room?.selectedGameId && CARD_GAME_IDS.has(room.selectedGameId)) {
+      preloadCardControllerDeck();
+    }
+  }, [room?.roomMode, room?.selectedGameId]);
   useEffect(() => {
     joinedPlayerIdRef.current = joinedPlayerId;
   }, [joinedPlayerId]);
@@ -1773,7 +1797,11 @@ export function PhoneController({
                 arcadeAudio.play(s);
               }
               const snapRecord = (msg.snapshot ?? {}) as { shake?: number };
-              if (typeof snapRecord.shake === 'number' && snapRecord.shake > fxRef.current.shake) {
+              if (
+                fxRef.current &&
+                typeof snapRecord.shake === 'number' &&
+                snapRecord.shake > fxRef.current.shake
+              ) {
                 fxRef.current.shake = snapRecord.shake;
               }
             }
@@ -1808,6 +1836,15 @@ export function PhoneController({
           case 'error':
             setManualReconnecting(false);
             setJoiningRoom(false);
+            if (msg.code === 'MAINTENANCE_MODE') {
+              exitFullscreenAndUnlock();
+              void fetchPlatformConfig().catch(() => {});
+              setErrorMsg(
+                getMaintenanceMessage(getPlatformConfig().maintenance, langRef.current) ||
+                  msg.message
+              );
+              break;
+            }
             if (msg.code === 'HOST_AUTH_REQUIRED') {
               exitFullscreenAndUnlock();
               clearHostAuthSession();
@@ -2067,7 +2104,15 @@ export function PhoneController({
       let authToken = getHostAuthToken();
       let isPublicOpen = getPublicAccessOpen();
       try {
-        const status = await fetchHostAuthStatus();
+        const [status, cfg] = await Promise.all([
+          fetchHostAuthStatus(),
+          fetchPlatformConfig().catch(() => null),
+        ]);
+        const activeCfg = cfg ?? getPlatformConfig();
+        if (activeCfg.maintenance?.enabled) {
+          setErrorMsg(getMaintenanceMessage(activeCfg.maintenance, lang));
+          return;
+        }
         isPublicOpen = status.publicAccessOpen;
         authToken = getHostAuthToken();
         if (!isPublicOpen && !authToken) {
@@ -2943,6 +2988,24 @@ export function PhoneController({
                   className="w-full h-14 px-4 rounded-xl bg-[#1A1E26] border border-[#2F3747] focus:border-[#00C2FF] focus:outline-none font-mono text-2xl font-bold tracking-[0.35em] text-center text-white uppercase"
                 />
               </div>
+            ) : platformConfig.maintenance.enabled ? (
+              <div className="p-4 rounded-xl bg-[#FFB800]/12 border border-[#FFB800]/45 flex items-start gap-3">
+                <Wrench className="w-4 h-4 text-[#FFB800] shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold text-[#FFB800] uppercase tracking-wide">
+                    {t('Maintenance Mode', '平台维护中')}
+                  </div>
+                  <p className="text-xs text-[#FDE68A] mt-0.5 leading-relaxed">
+                    {getMaintenanceMessage(platformConfig.maintenance, lang)}
+                  </p>
+                  <p className="text-[11px] text-[#9CA3AF] mt-1">
+                    {t(
+                      'Creating new rooms is paused — you can still join existing rooms using the Join tab.',
+                      '当前暂停创建新房间，可切换上方加入已有房间码。'
+                    )}
+                  </p>
+                </div>
+              </div>
             ) : pocketPinUnlocked ? (
               <div className="p-3.5 rounded-xl bg-[#10D98B]/10 border border-[#10D98B]/35 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -3120,7 +3183,12 @@ export function PhoneController({
 
             <button
               type="submit"
-              disabled={!wsConnected || joiningRoom || pocketPinSubmitting}
+              disabled={
+                !wsConnected ||
+                joiningRoom ||
+                pocketPinSubmitting ||
+                (entryMode === 'pocket' && platformConfig.maintenance.enabled)
+              }
               className="tactile-btn w-full h-13 rounded-xl bg-[#FF4D2E] hover:bg-[#FF6145] disabled:opacity-50 text-white font-bold text-base shadow-[0_4px_0_#B82E17] inline-flex items-center justify-center gap-2 cursor-pointer"
             >
               {(!wsConnected || joiningRoom || pocketPinSubmitting) && (
@@ -3131,6 +3199,8 @@ export function PhoneController({
                   ? isDisconnectedAfterAttempt
                     ? t('Reconnecting to Server...', '正在重新连接服务器...')
                     : t('Connecting to Server...', '正在连接服务器...')
+                  : entryMode === 'pocket' && platformConfig.maintenance.enabled
+                  ? t('Maintenance Mode — Creation Paused', '维护中 — 暂停建房')
                   : pocketPinSubmitting
                   ? t('Verifying Access...', '正在验证口令...')
                   : joiningRoom
@@ -3469,7 +3539,7 @@ export function PhoneController({
   // =====================================================================
   if (isPocketRoom && (room.status === 'SETUP' || room.status === 'LOBBY')) {
     return renderConnectedShell(
-      <PocketLobbyView
+      <LazyPocketLobbyView
         room={room}
         me={me}
         isRoomHost={isRoomHost}
@@ -4633,7 +4703,7 @@ export function PhoneController({
       <div className="relative flex flex-col items-center justify-center h-full text-center px-4 gap-3 overflow-hidden">
         {isPocketRoom && (
           <div className="absolute inset-0 z-0 opacity-30 pointer-events-none">
-            <PocketArenaCanvas
+            <LazyPocketArenaCanvas
               gameId={room.selectedGameId}
               status={room.status}
               snapshotRef={latestSnapshotRef}
@@ -5916,7 +5986,7 @@ export function PhoneController({
       {/* Pocket Mode Integrated Full-Arena Background Canvas (Arcade Games) */}
       {useIntegratedHud && !isCardGame && (
         <div className="absolute inset-0 z-0 pointer-events-none">
-          <PocketArenaCanvas
+          <LazyPocketArenaCanvas
             gameId={room.selectedGameId}
             status={room.status}
             snapshotRef={latestSnapshotRef}
@@ -6177,6 +6247,8 @@ export function PhoneController({
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
+                onMouseEnter={preloadRuleChatbotDrawer}
+                onPointerDown={preloadRuleChatbotDrawer}
                 onClick={() => {
                   setPocketRulesOpen(false);
                   setRuleBotOpen(true);
@@ -6241,6 +6313,8 @@ export function PhoneController({
           </button>
           <button
             type="button"
+            onMouseEnter={preloadRuleChatbotDrawer}
+            onPointerDown={preloadRuleChatbotDrawer}
             onClick={() => {
               setPocketMenuOpen(false);
               setRuleBotOpen(true);
@@ -6291,7 +6365,7 @@ export function PhoneController({
         (() => {
           const pocketTableCanvasEl = useIntegratedHud ? (
             <>
-              <PocketArenaCanvas
+              <LazyPocketArenaCanvas
                 gameId={room.selectedGameId}
                 status={room.status}
                 snapshotRef={latestSnapshotRef}
@@ -6337,7 +6411,7 @@ export function PhoneController({
                   {pocketTableCanvasEl}
                 </div>
               )}
-              <CardControllerDeck
+              <LazyCardControllerDeck
                 cardState={cardState}
                 playerColorHex={me.color.hex}
                 embedded={embedded}
@@ -6456,7 +6530,7 @@ export function PhoneController({
               currentPadProfile?.pocketDirectTouch &&
               activeArcadePad === 'trackpad' ? (
               <div className="relative flex-1 min-h-0 overflow-hidden rounded-2xl border border-[#2C3545] bg-[#0B0E14]">
-                <PocketArenaCanvas
+                <LazyPocketArenaCanvas
                   gameId={room.selectedGameId}
                   status={room.status}
                   snapshotRef={latestSnapshotRef}
@@ -6590,7 +6664,7 @@ export function PhoneController({
         </div>
       )}
 
-      <RuleChatbotDrawer
+      <LazyRuleChatbotDrawer
         isOpen={ruleBotOpen}
         onClose={() => setRuleBotOpen(false)}
         activeGameId={room.selectedGameId}

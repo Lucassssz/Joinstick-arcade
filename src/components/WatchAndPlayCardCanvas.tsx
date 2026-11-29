@@ -2,8 +2,22 @@ import { useEffect, useRef, useState } from 'react';
 import { BOARD_GAME_IDS, CARD_GAME_IDS } from '../shared/games';
 import { ARENA_HEIGHT, ARENA_WIDTH, type GameId, type GameSnapshot } from '../shared/types';
 import { ensureGameRendererLoaded } from '../games/rendererRegistry';
-import { createRenderFxState, renderGameSnapshot } from '../games/renderers';
+import type { RenderFxState } from '../games/renderers';
 import { useLanguage } from '../lib/i18n';
+
+type RenderersMod = typeof import('../games/renderers');
+let renderersModCache: RenderersMod | null = null;
+let renderersModPromise: Promise<RenderersMod> | null = null;
+function loadRenderersMod(): Promise<RenderersMod> {
+  if (renderersModCache) return Promise.resolve(renderersModCache);
+  if (!renderersModPromise) {
+    renderersModPromise = import('../games/renderers').then((m) => {
+      renderersModCache = m;
+      return m;
+    });
+  }
+  return renderersModPromise;
+}
 
 interface RuleClipsPayload {
   gameId: GameId;
@@ -48,6 +62,7 @@ async function fetchRuleClips(
         const [resp] = await Promise.all([
           fetch(`/api/rule-clips/${encodeURIComponent(gameId)}`),
           ensureGameRendererLoaded(gameId),
+          loadRenderersMod(),
         ]);
         if (!resp.ok) return null;
         const data = (await resp.json()) as RuleClipsPayload;
@@ -420,7 +435,10 @@ export function WatchAndPlayCardCanvas({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const fx = createRenderFxState();
+    const fx: RenderFxState | null = renderersModCache ? renderersModCache.createRenderFxState() : null;
+    if (!renderersModCache) {
+      void loadRenderersMod().catch(() => {});
+    }
     const segmentFrames =
       ruleClips && ruleClips.segments.length > 0
         ? ruleClips.segments[ruleIndex % ruleClips.segments.length] ?? ruleClips.segments[0]
@@ -437,14 +455,14 @@ export function WatchAndPlayCardCanvas({
     const renderAtProgress = (rawProgress: number) => {
       const progress = Math.max(0, Math.min(1, rawProgress));
       const isZh = langRef.current === 'zh';
-      if (segmentFrames && segmentFrames.length > 0) {
+      if (segmentFrames && segmentFrames.length > 0 && renderersModCache && fx) {
         const frameIdx = Math.max(
           0,
           Math.min(segmentFrames.length - 1, Math.floor(progress * segmentFrames.length))
         );
         const frame = segmentFrames[frameIdx];
         if (frame) {
-          renderGameSnapshot(ctx, frame, fx, langRef.current);
+          renderersModCache.renderGameSnapshot(ctx, frame, fx, langRef.current);
         }
       } else {
         drawInstantStudioFallback(

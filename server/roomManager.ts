@@ -1196,7 +1196,7 @@ export class RoomManager {
         if (!authCheck.ok) {
           this.send(ws, {
             type: 'error',
-            code: 'HOST_AUTH_REQUIRED',
+            code: authCheck.code ?? 'HOST_AUTH_REQUIRED',
             message: authCheck.error,
           });
           return;
@@ -1285,7 +1285,7 @@ export class RoomManager {
         if (!authCheck.ok) {
           this.send(ws, {
             type: 'error',
-            code: 'HOST_AUTH_REQUIRED',
+            code: authCheck.code ?? 'HOST_AUTH_REQUIRED',
             message: authCheck.error,
           });
           return;
@@ -3691,6 +3691,7 @@ export class RoomManager {
         if (room.countdownTimer <= 0) {
           room.status = 'PLAYING';
           room.countdownValue = 0;
+          hostAuth.recordMatchStarted(room.selectedGameId);
           const startedAt = Date.now();
           for (const p of room.players.values()) {
             p.cardPromptStartedAt = null;
@@ -4000,6 +4001,9 @@ export class RoomManager {
   ): void {
     this.stopGameLoop(room);
     room.status = 'RESULTS';
+    if (!endedByOwner) {
+      hostAuth.recordMatchFinished(room.selectedGameId);
+    }
     room.frenzy.freezing = false;
     room.remoteFocus.modalIndex = 0;
     this.clearCardStates(room);

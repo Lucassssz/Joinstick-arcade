@@ -11,6 +11,7 @@ import {
   QrCode,
   SlidersHorizontal,
   Smartphone,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
@@ -36,12 +37,21 @@ import { preloadGameRenderer } from '../games/rendererRegistry';
 import { getStylizedGameThumbnail } from '../games/thumbnailGenerator';
 import { GameHoverPreview, preloadDemoClip } from './GameHoverPreview';
 import { preloadRuleClips } from './WatchAndPlayCardCanvas';
-import { RuleAnimationCard } from './RuleAnimationCard';
+import { LazyRuleAnimationCard, preloadRuleAnimationCard } from './LazyRuleAnimationCard';
 import { GameShowcaseCard } from './GameShowcaseCard';
-import { GuestPassManagerModal, HostUnlockModal } from './HostAccessModal';
+import { HostUnlockModal } from './HostUnlockModal';
+import { LazyOwnerSettingsModal } from './LazyOwnerSettingsModal';
+import {
+  preloadHostMonitor,
+  preloadOwnerSettingsModal,
+  preloadRuleChatbotDrawer,
+  preloadTutorialView,
+} from '../lib/lazyPreload';
 import {
   fetchHostAuthStatus,
+  fetchPlatformConfig,
   getHostAuthToken,
+  getMaintenanceMessage,
   getOwnerAdminSession,
   usePlatformConfig,
   usePublicAccessOpen,
@@ -310,9 +320,11 @@ export function LandingView({
 
   const requestHost = (gameId?: GameId, target: 'host' | 'pocket' | 'passes' = 'host') => {
     if (target === 'passes') {
+      preloadOwnerSettingsModal();
       openHiddenOwnerSettings();
       return;
     }
+    preloadHostMonitor();
 
     const launchTarget = () => {
       if (target === 'pocket') {
@@ -328,16 +340,16 @@ export function LandingView({
       setShowPinModal(true);
     };
 
-    void fetchHostAuthStatus()
-      .then((status) => {
-        if (status.publicAccessOpen || getHostAuthToken()) {
-          launchTarget();
-        } else {
+    Promise.all([
+      fetchHostAuthStatus().catch(() => null),
+      fetchPlatformConfig().catch(() => null),
+    ])
+      .then(([status, cfg]) => {
+        if (cfg?.maintenance?.enabled || platformConfig.maintenance.enabled) {
           promptUnlock();
+          return;
         }
-      })
-      .catch(() => {
-        if (publicAccessOpen || getHostAuthToken()) {
+        if ((status ? status.publicAccessOpen : publicAccessOpen) || getHostAuthToken()) {
           launchTarget();
         } else {
           promptUnlock();
@@ -501,6 +513,7 @@ export function LandingView({
       return;
     }
     preloadGameRenderer(gameId);
+    preloadRuleAnimationCard();
     void preloadDemoClip(gameId);
     void preloadRuleClips(gameId);
     setPreviewGameId(gameId);
@@ -672,6 +685,9 @@ export function LandingView({
             <LanguageToggle compact className="sm:h-9 sm:px-2.5 sm:text-xs" />
             <button
               type="button"
+              onMouseEnter={preloadHostMonitor}
+              onPointerDown={preloadHostMonitor}
+              onFocus={preloadHostMonitor}
               onClick={() => requestHost()}
               className="tactile-btn px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-[#FF4D2E] hover:bg-[#FF6145] text-white text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 shadow-[0_3px_0_#B82E17] inline-flex items-center gap-1.5 cursor-pointer transition-transform active:translate-y-0.5"
             >
@@ -1243,6 +1259,9 @@ export function LandingView({
                 <div className="mt-7 flex flex-wrap items-center gap-3">
                   <button
                     type="button"
+                    onMouseEnter={preloadTutorialView}
+                    onPointerDown={preloadTutorialView}
+                    onFocus={preloadTutorialView}
                     onClick={onOpenTutorial}
                     className="tactile-btn inline-flex items-center gap-2.5 px-6 py-3.5 rounded-xl bg-[#00C2FF] hover:bg-[#29CEFF] text-[#07151F] font-display font-extrabold text-sm sm:text-base shadow-[0_4px_0_#007FA8] cursor-pointer"
                   >
@@ -1252,6 +1271,9 @@ export function LandingView({
                   </button>
                   <button
                     type="button"
+                    onMouseEnter={preloadRuleChatbotDrawer}
+                    onPointerDown={preloadRuleChatbotDrawer}
+                    onFocus={preloadRuleChatbotDrawer}
                     onClick={() => onOpenGuideBot()}
                     className="inline-flex items-center gap-2 px-5 py-3.5 rounded-xl bg-[#1A2233] hover:bg-[#243047] border border-[#00C2FF]/45 text-[#00C2FF] font-display font-bold text-sm sm:text-base cursor-pointer transition-colors"
                   >
@@ -1333,6 +1355,9 @@ export function LandingView({
             >
               <button
                 type="button"
+                onMouseEnter={preloadHostMonitor}
+                onPointerDown={preloadHostMonitor}
+                onFocus={preloadHostMonitor}
                 onClick={() => requestHost(undefined, 'host')}
                 className="tactile-btn inline-flex items-center gap-2.5 px-8 py-4 rounded-xl bg-[#FF4D2E] hover:bg-[#FF6145] text-white font-bold text-base shadow-[0_4px_0_#B82E17] cursor-pointer"
               >
@@ -1376,6 +1401,9 @@ export function LandingView({
           <div className="flex flex-wrap items-center justify-center gap-6">
             <button
               type="button"
+              onMouseEnter={preloadTutorialView}
+              onPointerDown={preloadTutorialView}
+              onFocus={preloadTutorialView}
               onClick={onOpenTutorial}
               className="hover:text-[#00C2FF] transition-colors cursor-pointer inline-flex items-center gap-1.5"
             >
@@ -1384,6 +1412,9 @@ export function LandingView({
             </button>
             <button
               type="button"
+              onMouseEnter={preloadRuleChatbotDrawer}
+              onPointerDown={preloadRuleChatbotDrawer}
+              onFocus={preloadRuleChatbotDrawer}
               onClick={() => onOpenGuideBot()}
               className="hover:text-[#00C2FF] transition-colors cursor-pointer inline-flex items-center gap-1.5"
             >
@@ -1392,6 +1423,9 @@ export function LandingView({
             </button>
             <button
               type="button"
+              onMouseEnter={preloadHostMonitor}
+              onPointerDown={preloadHostMonitor}
+              onFocus={preloadHostMonitor}
               onClick={() => requestHost(undefined, 'host')}
               className="hover:text-white transition-colors cursor-pointer inline-flex items-center gap-1.5"
             >
@@ -1458,6 +1492,20 @@ export function LandingView({
               </button>
             </div>
 
+            {platformConfig.maintenance.enabled && (
+              <div className="p-3.5 rounded-2xl bg-[#FFB800]/12 border border-[#FFB800]/45 flex items-start gap-2.5">
+                <Wrench className="w-4 h-4 text-[#FFB800] shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold text-[#FFB800] uppercase tracking-wide">
+                    {t('Maintenance Mode', '平台维护中')}
+                  </div>
+                  <p className="text-xs text-[#FDE68A] mt-0.5 leading-relaxed">
+                    {getMaintenanceMessage(platformConfig.maintenance, lang)}
+                  </p>
+                </div>
+              </div>
+            )}
+
             <div className="space-y-2.5">
               {(() => {
                 const defaultMode = platformConfig.defaults.roomMode;
@@ -1466,6 +1514,9 @@ export function LandingView({
                     key="tv"
                     type="button"
                     autoFocus={defaultMode === 'tv'}
+                    onMouseEnter={preloadHostMonitor}
+                    onPointerDown={preloadHostMonitor}
+                    onFocus={preloadHostMonitor}
                     onClick={() => {
                       setShowPlayModeModal(false);
                       requestHost(undefined, 'host');
@@ -1583,8 +1634,8 @@ export function LandingView({
         onUnlocked={handleHostUnlocked}
       />
 
-      {/* Owner Settings: Active Rooms, Access & Share, Master PIN */}
-      <GuestPassManagerModal
+      {/* Owner Settings: Active Rooms, Games, Access & Share, Master PIN */}
+      <LazyOwnerSettingsModal
         open={showGuestPassModal}
         onClose={() => setShowGuestPassModal(false)}
         onRequestReauth={handleOwnerReauthRequest}
@@ -1655,7 +1706,7 @@ export function LandingView({
 
             {/* Single-Screen Rules List Beside Live 2s Rule Animation & 3s Phone Controller Demo */}
             <div className="p-4 sm:p-5 max-h-[72vh] overflow-y-auto arcade-scrollbar">
-              <RuleAnimationCard
+              <LazyRuleAnimationCard
                 gameId={previewGame.id}
                 gameName={previewGame.name}
                 accentHex={previewGame.accentHex}

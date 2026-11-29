@@ -2,9 +2,23 @@ import { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { ARENA_HEIGHT, ARENA_WIDTH, type GameId, type GameSnapshot } from '../shared/types';
 import { ensureGameRendererLoaded } from '../games/rendererRegistry';
-import { createRenderFxState, renderGameSnapshot } from '../games/renderers';
+import type { RenderFxState } from '../games/renderers';
 import { useLanguage } from '../lib/i18n';
 import { GameThumbnail } from './GameThumbnail';
+
+type RenderersMod = typeof import('../games/renderers');
+let renderersModCache: RenderersMod | null = null;
+let renderersModPromise: Promise<RenderersMod> | null = null;
+function loadRenderersMod(): Promise<RenderersMod> {
+  if (renderersModCache) return Promise.resolve(renderersModCache);
+  if (!renderersModPromise) {
+    renderersModPromise = import('../games/renderers').then((m) => {
+      renderersModCache = m;
+      return m;
+    });
+  }
+  return renderersModPromise;
+}
 
 interface DemoClipPayload {
   gameId: GameId;
@@ -51,6 +65,7 @@ async function fetchDemoClip(
         const [resp] = await Promise.all([
           fetch(`/api/demo-clip/${encodeURIComponent(gameId)}`),
           ensureGameRendererLoaded(gameId),
+          loadRenderersMod(),
         ]);
         if (!resp.ok) return null;
         const data = (await resp.json()) as DemoClipPayload;
@@ -143,7 +158,7 @@ export function GameHoverPreview({
 
     const cached = getCachedClip(gameId);
     if (cached) {
-      ensureGameRendererLoaded(gameId)
+      Promise.all([ensureGameRendererLoaded(gameId), loadRenderersMod()])
         .then(() => {
           if (!cancelled) {
             setClip(cached);
@@ -193,51 +208,64 @@ export function GameHoverPreview({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const fx = createRenderFxState();
-    const durationMs = clip.durationMs || 5000;
-    const totalFrames = clip.frames.length;
-    const startTime = performance.now();
-    let lastRenderedIdx = -1;
-    let lastSecDisplay = -1;
+    let cancelled = false;
     let rafId = 0;
 
-    const tick = (now: number) => {
-      if (typeof document !== 'undefined' && document.hidden) {
-        rafId = requestAnimationFrame(tick);
-        return;
-      }
+    const startLoop = (mod: RenderersMod) => {
+      if (cancelled) return;
+      const fx: RenderFxState = mod.createRenderFxState();
+      const durationMs = clip.durationMs || 5000;
+      const totalFrames = clip.frames.length;
+      const startTime = performance.now();
+      let lastRenderedIdx = -1;
+      let lastSecDisplay = -1;
 
-      const elapsed = Math.max(0, now - startTime) % durationMs;
-      const progress = elapsed / durationMs;
-      const frameIdx = Math.max(0, Math.min(totalFrames - 1, Math.floor(progress * totalFrames)));
-
-      if (frameIdx !== lastRenderedIdx) {
-        lastRenderedIdx = frameIdx;
-        const frame = clip.frames[frameIdx];
-        if (frame) {
-          renderGameSnapshot(ctx, frame, fx, langRef.current);
+      const tick = (now: number) => {
+        if (cancelled) return;
+        if (typeof document !== 'undefined' && document.hidden) {
+          rafId = requestAnimationFrame(tick);
+          return;
         }
-      }
 
-      if (progressBarRef.current) {
-        progressBarRef.current.style.transform = `scaleX(${progress.toFixed(4)})`;
-      }
+        const elapsed = Math.max(0, now - startTime) % durationMs;
+        const progress = elapsed / durationMs;
+        const frameIdx = Math.max(0, Math.min(totalFrames - 1, Math.floor(progress * totalFrames)));
 
-      const secInt = Math.min(5, Math.floor(elapsed / 1000) + 1);
-      if (secInt !== lastSecDisplay) {
-        lastSecDisplay = secInt;
-        setElapsedSec(secInt);
-      }
+        if (frameIdx !== lastRenderedIdx) {
+          lastRenderedIdx = frameIdx;
+          const frame = clip.frames[frameIdx];
+          if (frame) {
+            mod.renderGameSnapshot(ctx, frame, fx, langRef.current);
+          }
+        }
 
+        if (progressBarRef.current) {
+          progressBarRef.current.style.transform = `scaleX(${progress.toFixed(4)})`;
+        }
+
+        const secInt = Math.min(5, Math.floor(elapsed / 1000) + 1);
+        if (secInt !== lastSecDisplay) {
+          lastSecDisplay = secInt;
+          setElapsedSec(secInt);
+        }
+
+        rafId = requestAnimationFrame(tick);
+      };
+
+      if (clip.frames[0]) {
+        mod.renderGameSnapshot(ctx, clip.frames[0], fx, langRef.current);
+      }
       rafId = requestAnimationFrame(tick);
     };
 
-    if (clip.frames[0]) {
-      renderGameSnapshot(ctx, clip.frames[0], fx, langRef.current);
+    if (renderersModCache) {
+      startLoop(renderersModCache);
+    } else {
+      void loadRenderersMod().then(startLoop).catch(() => {});
     }
-    rafId = requestAnimationFrame(tick);
 
     return () => {
+      cancelled = true;
       cancelAnimationFrame(rafId);
     };
   }, [active, playing, clip]);

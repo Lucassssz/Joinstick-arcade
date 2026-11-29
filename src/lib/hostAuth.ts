@@ -96,10 +96,53 @@ export interface PlatformDefaults {
   frenzyAllowed: boolean;
 }
 
+export interface MaintenanceConfig {
+  enabled: boolean;
+  messageEn: string;
+  messageZh: string;
+}
+
+export interface GameInsightStats {
+  started: number;
+  finished: number;
+}
+
+export interface PlatformStatsTopGame {
+  gameId: GameId;
+  started: number;
+  finished: number;
+  completionRate: number;
+}
+
+export interface PlatformStatsZeroFinishGame {
+  gameId: GameId;
+  started: number;
+  finished: 0;
+}
+
+export interface PlatformStatsDashboard {
+  totalToday: number;
+  totalLast7Days: number;
+  dailyTotals: Record<string, number>;
+  byGame: Record<string, GameInsightStats>;
+  topGames: PlatformStatsTopGame[];
+  zeroFinishGames: PlatformStatsZeroFinishGame[];
+}
+
+export interface OwnerSessionSummary {
+  jti: string;
+  issuedAt: number;
+  expiresAt: number;
+  scope: 'owner-admin';
+  userAgentSummary: string;
+  isCurrent: boolean;
+}
+
 export interface PlatformConfig {
   disabledGameIds: GameId[];
   featuredGameIds: GameId[];
   defaults: PlatformDefaults;
+  maintenance: MaintenanceConfig;
 }
 
 export type OwnerAuditKind =
@@ -113,7 +156,11 @@ export type OwnerAuditKind =
   | 'game-library-changed'
   | 'defaults-changed'
   | 'force-end-match'
-  | 'host-transferred';
+  | 'host-transferred'
+  | 'session-revoked'
+  | 'sessions-revoked-all'
+  | 'maintenance-on'
+  | 'maintenance-off';
 
 export interface OwnerAuditEntry {
   id: string;
@@ -134,6 +181,12 @@ let currentRoomSession: HostAuthSession | null = null;
 let currentOwnerAdminSession: HostAuthSession | null = null;
 let currentPublicAccessOpen = false;
 let currentLastLockedAt = 0;
+const DEFAULT_MAINTENANCE: MaintenanceConfig = {
+  enabled: false,
+  messageEn: 'Back soon — updating the arcade.',
+  messageZh: '马上回来 — 正在更新游戏。',
+};
+
 let currentPlatformConfig: PlatformConfig = {
   disabledGameIds: [],
   featuredGameIds: [],
@@ -143,6 +196,7 @@ let currentPlatformConfig: PlatformConfig = {
     mutatorsAllowed: true,
     frenzyAllowed: true,
   },
+  maintenance: { ...DEFAULT_MAINTENANCE },
 };
 let platformConfigLoaded = false;
 const listeners = new Set<() => void>();
@@ -150,8 +204,23 @@ const platformConfigListeners = new Set<() => void>();
 
 let statusSubscribersCount = 0;
 let statusPollIntervalId: number | null = null;
+let statusPollTick = 0;
 let inFlightStatusPromise: Promise<HostAuthStatus> | null = null;
 let inFlightPlatformConfigPromise: Promise<PlatformConfig> | null = null;
+
+function normalizeMaintenanceConfig(raw?: Partial<MaintenanceConfig> | null): MaintenanceConfig {
+  return {
+    enabled: Boolean(raw?.enabled),
+    messageEn:
+      typeof raw?.messageEn === 'string' && raw.messageEn.trim()
+        ? raw.messageEn.trim()
+        : DEFAULT_MAINTENANCE.messageEn,
+    messageZh:
+      typeof raw?.messageZh === 'string' && raw.messageZh.trim()
+        ? raw.messageZh.trim()
+        : DEFAULT_MAINTENANCE.messageZh,
+  };
+}
 
 function notifyListeners() {
   for (const fn of listeners) fn();
@@ -165,21 +234,43 @@ export function getPlatformConfig(): PlatformConfig {
   return currentPlatformConfig;
 }
 
-export function setPlatformConfigLocally(next: PlatformConfig): void {
+export function getMaintenanceMessage(maintenance: MaintenanceConfig, lang: 'en' | 'zh'): string {
+  if (lang === 'zh') {
+    return maintenance.messageZh || maintenance.messageEn || DEFAULT_MAINTENANCE.messageZh;
+  }
+  return maintenance.messageEn || maintenance.messageZh || DEFAULT_MAINTENANCE.messageEn;
+}
+
+export function setPlatformConfigLocally(next: Partial<PlatformConfig>): void {
+  const prev = currentPlatformConfig;
   const normalized: PlatformConfig = {
-    disabledGameIds: Array.isArray(next.disabledGameIds) ? [...next.disabledGameIds] : [],
-    featuredGameIds: Array.isArray(next.featuredGameIds) ? [...next.featuredGameIds] : [],
+    disabledGameIds: Array.isArray(next.disabledGameIds)
+      ? [...next.disabledGameIds]
+      : [...prev.disabledGameIds],
+    featuredGameIds: Array.isArray(next.featuredGameIds)
+      ? [...next.featuredGameIds]
+      : [...prev.featuredGameIds],
     defaults: {
-      botDifficulty: next.defaults?.botDifficulty === 'spicy' ? 'spicy' : 'chill',
+      botDifficulty: next.defaults?.botDifficulty === 'spicy' ? 'spicy' : next.defaults?.botDifficulty === 'chill' ? 'chill' : prev.defaults.botDifficulty,
       roomMode:
-        next.defaults?.roomMode === 'pocket' || next.defaults?.roomMode === 'tv'
-          ? next.defaults.roomMode
-          : null,
+        next.defaults !== undefined
+          ? next.defaults.roomMode === 'pocket' || next.defaults.roomMode === 'tv'
+            ? next.defaults.roomMode
+            : null
+          : prev.defaults.roomMode,
       mutatorsAllowed:
-        typeof next.defaults?.mutatorsAllowed === 'boolean' ? next.defaults.mutatorsAllowed : true,
+        typeof next.defaults?.mutatorsAllowed === 'boolean'
+          ? next.defaults.mutatorsAllowed
+          : prev.defaults.mutatorsAllowed,
       frenzyAllowed:
-        typeof next.defaults?.frenzyAllowed === 'boolean' ? next.defaults.frenzyAllowed : true,
+        typeof next.defaults?.frenzyAllowed === 'boolean'
+          ? next.defaults.frenzyAllowed
+          : prev.defaults.frenzyAllowed,
     },
+    maintenance:
+      next.maintenance !== undefined
+        ? normalizeMaintenanceConfig(next.maintenance)
+        : { ...prev.maintenance },
   };
   platformConfigLoaded = true;
   currentPlatformConfig = normalized;
@@ -210,6 +301,7 @@ export async function fetchPlatformConfig(): Promise<PlatformConfig> {
         frenzyAllowed:
           typeof data.defaults?.frenzyAllowed === 'boolean' ? data.defaults.frenzyAllowed : true,
       },
+      maintenance: normalizeMaintenanceConfig(data.maintenance),
     };
     setPlatformConfigLocally(config);
     return config;
@@ -421,10 +513,16 @@ function handleGlobalWindowFocusOrVisibility() {
 function startGlobalStatusPolling() {
   if (typeof window === 'undefined') return;
   void fetchHostAuthStatus().catch(() => {});
+  void fetchPlatformConfig().catch(() => {});
   if (statusPollIntervalId === null) {
+    statusPollTick = 0;
     statusPollIntervalId = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      statusPollTick += 1;
       void fetchHostAuthStatus().catch(() => {});
+      if (statusPollTick % 4 === 0) {
+        void fetchPlatformConfig().catch(() => {});
+      }
     }, 2500);
   }
   window.addEventListener('focus', handleGlobalWindowFocusOrVisibility);
@@ -766,6 +864,7 @@ export async function updateOwnerGameLibrary(payload: {
     disabledGameIds: data.disabledGameIds,
     featuredGameIds: data.featuredGameIds,
     defaults: data.defaults ?? getPlatformConfig().defaults,
+    maintenance: normalizeMaintenanceConfig(data.maintenance ?? getPlatformConfig().maintenance),
   };
   setPlatformConfigLocally(config);
   return config;
@@ -794,7 +893,102 @@ export async function updateOwnerPlatformDefaults(
     handleOwnerAuthFailure(res, 'Failed to update platform defaults', data.error);
   }
   setPlatformConfigLocally(data.config);
-  return data.config;
+  return getPlatformConfig();
+}
+
+export async function updateOwnerMaintenance(payload: {
+  enabled?: boolean;
+  messageEn?: string;
+  messageZh?: string;
+}): Promise<PlatformConfig> {
+  const token = getOwnerAdminToken();
+  if (!token) throw new HostAuthApiError('Master session required', 401);
+  const res = await fetch('/api/host-auth/maintenance', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonSafe<{
+    ok?: boolean;
+    maintenance?: MaintenanceConfig;
+    config?: PlatformConfig;
+    error?: string;
+  }>(res);
+  if (!res.ok || !data.config) {
+    handleOwnerAuthFailure(res, 'Failed to update maintenance setting', data.error);
+  }
+  setPlatformConfigLocally(data.config);
+  return getPlatformConfig();
+}
+
+export async function fetchOwnerStats(): Promise<PlatformStatsDashboard> {
+  const token = getOwnerAdminToken();
+  if (!token) throw new HostAuthApiError('Master session required', 401);
+  const res = await fetch('/api/host-auth/stats', {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store',
+  });
+  const data = await parseJsonSafe<Partial<PlatformStatsDashboard> & { error?: string }>(res);
+  if (!res.ok || typeof data.totalToday !== 'number') {
+    handleOwnerAuthFailure(res, 'Failed to load match insights', data.error);
+  }
+  return {
+    totalToday: data.totalToday,
+    totalLast7Days: typeof data.totalLast7Days === 'number' ? data.totalLast7Days : 0,
+    dailyTotals: data.dailyTotals ?? {},
+    byGame: data.byGame ?? {},
+    topGames: Array.isArray(data.topGames) ? data.topGames : [],
+    zeroFinishGames: Array.isArray(data.zeroFinishGames) ? data.zeroFinishGames : [],
+  };
+}
+
+export async function fetchOwnerSessions(): Promise<OwnerSessionSummary[]> {
+  const token = getOwnerAdminToken();
+  if (!token) throw new HostAuthApiError('Master session required', 401);
+  const res = await fetch('/api/host-auth/sessions', {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store',
+  });
+  const data = await parseJsonSafe<{ sessions?: OwnerSessionSummary[]; error?: string }>(res);
+  if (!res.ok || !Array.isArray(data.sessions)) {
+    handleOwnerAuthFailure(res, 'Failed to load owner sessions', data.error);
+  }
+  return data.sessions;
+}
+
+export async function revokeOwnerSession(jti: string): Promise<{ revokedCurrent: boolean }> {
+  const token = getOwnerAdminToken();
+  if (!token) throw new HostAuthApiError('Master session required', 401);
+  const res = await fetch(`/api/host-auth/sessions/${encodeURIComponent(jti)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await parseJsonSafe<{ ok?: boolean; revokedCurrent?: boolean; error?: string }>(res);
+  if (!res.ok) {
+    handleOwnerAuthFailure(res, 'Failed to revoke session', data.error);
+  }
+  if (data.revokedCurrent) {
+    clearOwnerAdminSessionLocally();
+  }
+  return { revokedCurrent: Boolean(data.revokedCurrent) };
+}
+
+export async function revokeAllOwnerSessions(): Promise<{ revokedCount: number }> {
+  const token = getOwnerAdminToken();
+  if (!token) throw new HostAuthApiError('Master session required', 401);
+  const res = await fetch('/api/host-auth/sessions', {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await parseJsonSafe<{ ok?: boolean; revokedCount?: number; error?: string }>(res);
+  if (!res.ok) {
+    handleOwnerAuthFailure(res, 'Failed to sign out everywhere', data.error);
+  }
+  clearOwnerAdminSessionLocally();
+  return { revokedCount: typeof data.revokedCount === 'number' ? data.revokedCount : 0 };
 }
 
 export async function fetchOwnerAuditLog(): Promise<OwnerAuditResponse> {

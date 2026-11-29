@@ -63,7 +63,9 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     const code = typeof req.body?.code === 'string' ? req.body.code : '';
     const requireMaster = req.body?.requireMaster === true;
-    const result = hostAuth.verifyCode(code, getClientKey(req), { requireMaster });
+    const rawUserAgent = req.headers['user-agent'];
+    const userAgent = typeof rawUserAgent === 'string' ? rawUserAgent : undefined;
+    const result = hostAuth.verifyCode(code, getClientKey(req), { requireMaster, userAgent });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
@@ -142,6 +144,7 @@ async function startServer() {
       disabledGameIds: config.disabledGameIds,
       featuredGameIds: config.featuredGameIds,
       defaults: config.defaults,
+      maintenance: config.maintenance,
     });
   });
 
@@ -166,6 +169,60 @@ async function startServer() {
       mutatorsAllowed: req.body?.mutatorsAllowed,
       frenzyAllowed: req.body?.frenzyAllowed,
     });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.put('/api/host-auth/maintenance', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await hostAuth.updateMaintenance(extractBearer(req), {
+      enabled: req.body?.enabled,
+      messageEn: req.body?.messageEn,
+      messageZh: req.body?.messageZh,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get('/api/host-auth/stats', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = hostAuth.getPlatformStats(extractBearer(req));
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result.stats);
+  });
+
+  app.get('/api/host-auth/sessions', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = hostAuth.listOwnerSessions(extractBearer(req));
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ sessions: result.sessions });
+  });
+
+  app.delete('/api/host-auth/sessions', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await hostAuth.revokeAllOwnerSessions(extractBearer(req));
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.delete('/api/host-auth/sessions/:jti', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await hostAuth.revokeOwnerSession(extractBearer(req), req.params.jti);
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;

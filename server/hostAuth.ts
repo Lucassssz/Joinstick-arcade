@@ -20,7 +20,11 @@ export type OwnerAuditKind =
   | 'game-library-changed'
   | 'defaults-changed'
   | 'force-end-match'
-  | 'host-transferred';
+  | 'host-transferred'
+  | 'session-revoked'
+  | 'sessions-revoked-all'
+  | 'maintenance-on'
+  | 'maintenance-off';
 
 export interface OwnerAuditEntry {
   id: string;
@@ -40,10 +44,61 @@ export interface PlatformDefaults {
   frenzyAllowed: boolean;
 }
 
+export interface MaintenanceConfig {
+  enabled: boolean;
+  messageEn: string;
+  messageZh: string;
+}
+
+export interface GameInsightStats {
+  started: number;
+  finished: number;
+}
+
+export interface PlatformStatsRecord {
+  byGame: Record<string, GameInsightStats>;
+  dailyTotals: Record<string, number>;
+}
+
+export interface PlatformStatsTopGame {
+  gameId: GameId;
+  started: number;
+  finished: number;
+  completionRate: number;
+}
+
+export interface PlatformStatsZeroFinishGame {
+  gameId: GameId;
+  started: number;
+  finished: 0;
+}
+
+export interface PlatformStatsDashboard {
+  totalToday: number;
+  totalLast7Days: number;
+  dailyTotals: Record<string, number>;
+  byGame: Record<string, GameInsightStats>;
+  topGames: PlatformStatsTopGame[];
+  zeroFinishGames: PlatformStatsZeroFinishGame[];
+}
+
+export interface OwnerAdminSessionRecord {
+  jti: string;
+  issuedAt: number;
+  expiresAt: number;
+  scope: 'owner-admin';
+  userAgentSummary: string;
+}
+
+export interface OwnerSessionSummary extends OwnerAdminSessionRecord {
+  isCurrent: boolean;
+}
+
 export interface PlatformConfig {
   disabledGameIds: GameId[];
   featuredGameIds: GameId[];
   defaults: PlatformDefaults;
+  maintenance: MaintenanceConfig;
 }
 
 export interface GuestPassSummary {
@@ -75,6 +130,11 @@ interface MasterPinHashRecord {
   defaults?: PlatformDefaults;
   auditLog?: OwnerAuditEntry[];
   passes?: StoredGuestPass[];
+  stats?: PlatformStatsRecord;
+  ownerSessions?: OwnerAdminSessionRecord[];
+  revokedTokens?: string[];
+  ownerSessionsRevokedBefore?: number;
+  maintenance?: MaintenanceConfig;
 }
 
 export interface FirestoreDocLike {
@@ -116,12 +176,21 @@ const PASS_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MAX_FEATURED_GAMES = 5;
 const MAX_AUDIT_ENTRIES = 300;
 const AUDIT_24H_MS = 24 * 60 * 60 * 1000;
+const STATS_DAILY_RETENTION_DAYS = 30;
+const MAX_PERSISTED_REVOKED_TOKENS = 500;
+const MAX_PERSISTED_OWNER_SESSIONS = 50;
 
 const DEFAULT_PLATFORM_DEFAULTS: PlatformDefaults = {
   botDifficulty: 'chill',
   roomMode: null,
   mutatorsAllowed: true,
   frenzyAllowed: true,
+};
+
+const DEFAULT_MAINTENANCE_CONFIG: MaintenanceConfig = {
+  enabled: false,
+  messageEn: 'Back soon — updating the arcade.',
+  messageZh: '马上回来 — 正在更新游戏。',
 };
 
 const VALID_AUDIT_KINDS = new Set<OwnerAuditKind>([
@@ -136,6 +205,10 @@ const VALID_AUDIT_KINDS = new Set<OwnerAuditKind>([
   'defaults-changed',
   'force-end-match',
   'host-transferred',
+  'session-revoked',
+  'sessions-revoked-all',
+  'maintenance-on',
+  'maintenance-off',
 ]);
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -289,6 +362,156 @@ function sanitizePersistedPasses(raw: unknown): StoredGuestPass[] {
   return out;
 }
 
+function formatUtcDateKey(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function pruneDailyTotalsMap(dailyTotals: Record<string, number>, now = Date.now()): Record<string, number> {
+  const cutoffKey = formatUtcDateKey(now - (STATS_DAILY_RETENTION_DAYS - 1) * 86_400_000);
+  const out: Record<string, number> = {};
+  for (const [key, value] of Object.entries(dailyTotals)) {
+    if (
+      /^\d{4}-\d{2}-\d{2}$/.test(key) &&
+      key >= cutoffKey &&
+      typeof value === 'number' &&
+      Number.isFinite(value) &&
+      value > 0
+    ) {
+      out[key] = Math.floor(value);
+    }
+  }
+  return out;
+}
+
+function sanitizePersistedStats(raw: unknown): PlatformStatsRecord {
+  const byGame: Record<string, GameInsightStats> = {};
+  let dailyTotals: Record<string, number> = {};
+  if (!raw || typeof raw !== 'object') {
+    return { byGame, dailyTotals };
+  }
+  const candidate = raw as Partial<PlatformStatsRecord>;
+  if (candidate.byGame && typeof candidate.byGame === 'object') {
+    for (const [gameId, counts] of Object.entries(candidate.byGame)) {
+      if (!isValidGameId(gameId) || !counts || typeof counts !== 'object') continue;
+      const c = counts as Partial<GameInsightStats>;
+      const started =
+        typeof c.started === 'number' && Number.isFinite(c.started) && c.started > 0
+          ? Math.floor(c.started)
+          : 0;
+      const finished =
+        typeof c.finished === 'number' && Number.isFinite(c.finished) && c.finished > 0
+          ? Math.floor(c.finished)
+          : 0;
+      if (started > 0 || finished > 0) {
+        byGame[gameId] = { started, finished };
+      }
+    }
+  }
+  if (candidate.dailyTotals && typeof candidate.dailyTotals === 'object') {
+    dailyTotals = pruneDailyTotalsMap(candidate.dailyTotals as Record<string, number>);
+  }
+  return { byGame, dailyTotals };
+}
+
+function sanitizePersistedMaintenance(raw: unknown): MaintenanceConfig {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_MAINTENANCE_CONFIG };
+  const c = raw as Partial<MaintenanceConfig>;
+  const messageEn =
+    typeof c.messageEn === 'string' && c.messageEn.trim()
+      ? c.messageEn.trim().slice(0, 200)
+      : DEFAULT_MAINTENANCE_CONFIG.messageEn;
+  const messageZh =
+    typeof c.messageZh === 'string' && c.messageZh.trim()
+      ? c.messageZh.trim().slice(0, 200)
+      : DEFAULT_MAINTENANCE_CONFIG.messageZh;
+  return {
+    enabled: Boolean(c.enabled),
+    messageEn,
+    messageZh,
+  };
+}
+
+function sanitizePersistedOwnerSessions(
+  raw: unknown,
+  revokedSet: Set<string>,
+  revokedBefore: number
+): OwnerAdminSessionRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const now = Date.now();
+  const out: OwnerAdminSessionRecord[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const s = item as Partial<OwnerAdminSessionRecord>;
+    if (
+      typeof s.jti !== 'string' ||
+      !s.jti ||
+      seen.has(s.jti) ||
+      revokedSet.has(s.jti) ||
+      typeof s.issuedAt !== 'number' ||
+      !Number.isFinite(s.issuedAt) ||
+      typeof s.expiresAt !== 'number' ||
+      !Number.isFinite(s.expiresAt) ||
+      s.expiresAt <= now ||
+      (revokedBefore > 0 && s.issuedAt < revokedBefore)
+    ) {
+      continue;
+    }
+    seen.add(s.jti);
+    out.push({
+      jti: s.jti,
+      issuedAt: s.issuedAt,
+      expiresAt: s.expiresAt,
+      scope: 'owner-admin',
+      userAgentSummary:
+        typeof s.userAgentSummary === 'string' && s.userAgentSummary.trim()
+          ? s.userAgentSummary.trim().slice(0, 80)
+          : 'Unknown device',
+    });
+  }
+  return out.slice(-MAX_PERSISTED_OWNER_SESSIONS);
+}
+
+function sanitizePersistedRevokedTokens(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && item.length > 0 && item.length <= 128 && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out.slice(-MAX_PERSISTED_REVOKED_TOKENS);
+}
+
+export function summarizeUserAgent(rawUa?: string | null): string {
+  if (!rawUa || typeof rawUa !== 'string') return 'Unknown device';
+  const ua = rawUa.trim();
+  if (!ua) return 'Unknown device';
+
+  let browser = 'Browser';
+  if (/EdgA?|Edge\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\/|Opera/i.test(ua)) browser = 'Opera';
+  else if (/Firefox\/|FxiOS/i.test(ua)) browser = 'Firefox';
+  else if (/CriOS|Chrome\//i.test(ua) && !/Edg/i.test(ua)) browser = 'Chrome';
+  else if (/Safari\//i.test(ua) && !/Chrome|Chromium|CriOS/i.test(ua)) browser = 'Safari';
+  else if (/curl\//i.test(ua)) browser = 'curl';
+  else if (/node|undici/i.test(ua)) browser = 'API Client';
+
+  let os = '';
+  if (/iPhone/i.test(ua)) os = 'iPhone';
+  else if (/iPad/i.test(ua)) os = 'iPad';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/CrOS/i.test(ua)) os = 'ChromeOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  if (os) return `${browser} on ${os}`;
+  return browser;
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -317,6 +540,11 @@ interface StateSnapshot {
   auditLog: OwnerAuditEntry[];
   guestPasses: StoredGuestPass[];
   revokedPassIds: string[];
+  stats: PlatformStatsRecord;
+  ownerSessions: OwnerAdminSessionRecord[];
+  revokedTokens: string[];
+  ownerSessionsRevokedBefore: number;
+  maintenance: MaintenanceConfig;
 }
 
 export class HostAuthService {
@@ -335,8 +563,10 @@ export class HostAuthService {
 
   private activeMasterHash: MasterPinHashRecord;
   private readonly guestPasses = new Map<string, StoredGuestPass>();
+  private readonly ownerSessions = new Map<string, OwnerAdminSessionRecord>();
   private readonly consumedSingleUseTokens = new Set<string>();
   private readonly revokedTokens = new Set<string>();
+  private ownerSessionsRevokedBefore = 0;
   private readonly revokedPassIds = new Set<string>();
   private readonly rateLimits = new Map<string, RateBucket>();
   private publicAccessOpen = false;
@@ -346,6 +576,8 @@ export class HostAuthService {
   private featuredGameIds: GameId[] = [];
   private platformDefaults: PlatformDefaults = { ...DEFAULT_PLATFORM_DEFAULTS };
   private auditLog: OwnerAuditEntry[] = [];
+  private stats: PlatformStatsRecord = { byGame: {}, dailyTotals: {} };
+  private maintenance: MaintenanceConfig = { ...DEFAULT_MAINTENANCE_CONFIG };
 
   constructor(options?: HostAuthServiceOptions) {
     this.signingSecret =
@@ -388,6 +620,28 @@ export class HostAuthService {
       .slice(0, MAX_FEATURED_GAMES);
     this.platformDefaults = sanitizePersistedDefaults(record.defaults);
     this.auditLog = sanitizePersistedAuditLog(record.auditLog);
+    this.stats = sanitizePersistedStats(record.stats);
+    this.maintenance = sanitizePersistedMaintenance(record.maintenance);
+
+    this.revokedTokens.clear();
+    for (const jti of sanitizePersistedRevokedTokens(record.revokedTokens)) {
+      this.revokedTokens.add(jti);
+    }
+    this.ownerSessionsRevokedBefore =
+      typeof record.ownerSessionsRevokedBefore === 'number' &&
+      Number.isFinite(record.ownerSessionsRevokedBefore) &&
+      record.ownerSessionsRevokedBefore > 0
+        ? record.ownerSessionsRevokedBefore
+        : 0;
+
+    this.ownerSessions.clear();
+    for (const s of sanitizePersistedOwnerSessions(
+      record.ownerSessions,
+      this.revokedTokens,
+      this.ownerSessionsRevokedBefore
+    )) {
+      this.ownerSessions.set(s.jti, s);
+    }
 
     this.guestPasses.clear();
     this.revokedPassIds.clear();
@@ -471,20 +725,35 @@ export class HostAuthService {
       if (!fs.existsSync(this.dataFile)) return null;
       const raw = fs.readFileSync(this.dataFile, 'utf8');
       const parsed = JSON.parse(raw) as unknown;
-      if (isValidHashRecord(parsed)) {
+      const parsedRec = parsed as Partial<MasterPinHashRecord>;
+      if (isValidHashRecord(parsedRec)) {
+        const revokedTokens = sanitizePersistedRevokedTokens(parsedRec.revokedTokens);
+        const revokedBefore =
+          typeof parsedRec.ownerSessionsRevokedBefore === 'number'
+            ? parsedRec.ownerSessionsRevokedBefore
+            : 0;
         return {
-          salt: parsed.salt,
-          hashHex: parsed.hashHex,
-          updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : undefined,
+          salt: parsedRec.salt,
+          hashHex: parsedRec.hashHex,
+          updatedAt: typeof parsedRec.updatedAt === 'number' ? parsedRec.updatedAt : undefined,
           publicAccessOpen:
-            typeof parsed.publicAccessOpen === 'boolean' ? parsed.publicAccessOpen : false,
+            typeof parsedRec.publicAccessOpen === 'boolean' ? parsedRec.publicAccessOpen : false,
           lastLockedAt:
-            typeof parsed.lastLockedAt === 'number' ? parsed.lastLockedAt : undefined,
-          disabledGameIds: sanitizePersistedGameIds(parsed.disabledGameIds),
-          featuredGameIds: sanitizePersistedGameIds(parsed.featuredGameIds),
-          defaults: sanitizePersistedDefaults(parsed.defaults),
-          auditLog: sanitizePersistedAuditLog(parsed.auditLog),
-          passes: sanitizePersistedPasses((parsed as Partial<MasterPinHashRecord>).passes),
+            typeof parsedRec.lastLockedAt === 'number' ? parsedRec.lastLockedAt : undefined,
+          disabledGameIds: sanitizePersistedGameIds(parsedRec.disabledGameIds),
+          featuredGameIds: sanitizePersistedGameIds(parsedRec.featuredGameIds),
+          defaults: sanitizePersistedDefaults(parsedRec.defaults),
+          auditLog: sanitizePersistedAuditLog(parsedRec.auditLog),
+          passes: sanitizePersistedPasses(parsedRec.passes),
+          stats: sanitizePersistedStats(parsedRec.stats),
+          revokedTokens,
+          ownerSessionsRevokedBefore: revokedBefore,
+          ownerSessions: sanitizePersistedOwnerSessions(
+            parsedRec.ownerSessions,
+            new Set(revokedTokens),
+            revokedBefore
+          ),
+          maintenance: sanitizePersistedMaintenance(parsedRec.maintenance),
         };
       }
       return null;
@@ -493,9 +762,25 @@ export class HostAuthService {
     }
   }
 
+  private pruneExpiredOwnerSessions(): void {
+    const now = Date.now();
+    for (const [jti, s] of this.ownerSessions.entries()) {
+      if (
+        s.expiresAt <= now ||
+        this.revokedTokens.has(jti) ||
+        (this.ownerSessionsRevokedBefore > 0 && s.issuedAt < this.ownerSessionsRevokedBefore)
+      ) {
+        this.ownerSessions.delete(jti);
+      }
+    }
+  }
+
   private buildStateRecord(record?: MasterPinHashRecord): MasterPinHashRecord {
     const base = record ?? this.activeMasterHash;
     this.pruneOldPasses();
+    this.pruneExpiredOwnerSessions();
+    this.stats.dailyTotals = pruneDailyTotalsMap(this.stats.dailyTotals);
+
     const passes: StoredGuestPass[] = [];
     for (const p of this.guestPasses.values()) {
       const entry: StoredGuestPass = {
@@ -517,6 +802,11 @@ export class HostAuthService {
       passes.push(entry);
     }
 
+    const byGameCopy: Record<string, GameInsightStats> = {};
+    for (const [gameId, counts] of Object.entries(this.stats.byGame)) {
+      byGameCopy[gameId] = { started: counts.started, finished: counts.finished };
+    }
+
     return {
       salt: base.salt,
       hashHex: base.hashHex,
@@ -528,6 +818,16 @@ export class HostAuthService {
       defaults: { ...this.platformDefaults },
       auditLog: this.auditLog.slice(-MAX_AUDIT_ENTRIES).map((entry) => ({ ...entry })),
       passes,
+      stats: {
+        byGame: byGameCopy,
+        dailyTotals: { ...this.stats.dailyTotals },
+      },
+      ownerSessions: Array.from(this.ownerSessions.values())
+        .slice(-MAX_PERSISTED_OWNER_SESSIONS)
+        .map((s) => ({ ...s })),
+      revokedTokens: Array.from(this.revokedTokens).slice(-MAX_PERSISTED_REVOKED_TOKENS),
+      ownerSessionsRevokedBefore: this.ownerSessionsRevokedBefore,
+      maintenance: { ...this.maintenance },
     };
   }
 
@@ -544,6 +844,10 @@ export class HostAuthService {
   }
 
   private captureStateSnapshot(): StateSnapshot {
+    const byGameCopy: Record<string, GameInsightStats> = {};
+    for (const [gameId, counts] of Object.entries(this.stats.byGame)) {
+      byGameCopy[gameId] = { ...counts };
+    }
     return {
       activeMasterHash: { ...this.activeMasterHash },
       publicAccessOpen: this.publicAccessOpen,
@@ -554,6 +858,14 @@ export class HostAuthService {
       auditLog: this.auditLog.map((e) => ({ ...e })),
       guestPasses: Array.from(this.guestPasses.values()).map((p) => ({ ...p })),
       revokedPassIds: Array.from(this.revokedPassIds),
+      stats: {
+        byGame: byGameCopy,
+        dailyTotals: { ...this.stats.dailyTotals },
+      },
+      ownerSessions: Array.from(this.ownerSessions.values()).map((s) => ({ ...s })),
+      revokedTokens: Array.from(this.revokedTokens),
+      ownerSessionsRevokedBefore: this.ownerSessionsRevokedBefore,
+      maintenance: { ...this.maintenance },
     };
   }
 
@@ -574,6 +886,24 @@ export class HostAuthService {
     for (const id of snap.revokedPassIds) {
       this.revokedPassIds.add(id);
     }
+    const restoredByGame: Record<string, GameInsightStats> = {};
+    for (const [gameId, counts] of Object.entries(snap.stats.byGame)) {
+      restoredByGame[gameId] = { ...counts };
+    }
+    this.stats = {
+      byGame: restoredByGame,
+      dailyTotals: { ...snap.stats.dailyTotals },
+    };
+    this.ownerSessions.clear();
+    for (const s of snap.ownerSessions) {
+      this.ownerSessions.set(s.jti, { ...s });
+    }
+    this.revokedTokens.clear();
+    for (const jti of snap.revokedTokens) {
+      this.revokedTokens.add(jti);
+    }
+    this.ownerSessionsRevokedBefore = snap.ownerSessionsRevokedBefore;
+    this.maintenance = { ...snap.maintenance };
   }
 
   private enqueueFirestoreWrite(toSave: MasterPinHashRecord): Promise<void> {
@@ -713,11 +1043,176 @@ export class HostAuthService {
     return { ...this.platformDefaults };
   }
 
+  public getMaintenance(): MaintenanceConfig {
+    return { ...this.maintenance };
+  }
+
   public getPlatformConfig(): PlatformConfig {
     return {
       disabledGameIds: [...this.disabledGameIds],
       featuredGameIds: [...this.featuredGameIds],
       defaults: { ...this.platformDefaults },
+      maintenance: { ...this.maintenance },
+    };
+  }
+
+  public recordMatchStarted(gameId: GameId): void {
+    if (!isValidGameId(gameId)) return;
+    const now = Date.now();
+    const prev = this.stats.byGame[gameId] ?? { started: 0, finished: 0 };
+    this.stats.byGame[gameId] = {
+      started: prev.started + 1,
+      finished: prev.finished,
+    };
+    const dayKey = formatUtcDateKey(now);
+    this.stats.dailyTotals = pruneDailyTotalsMap(this.stats.dailyTotals, now);
+    this.stats.dailyTotals[dayKey] = (this.stats.dailyTotals[dayKey] ?? 0) + 1;
+    this.schedulePersist();
+  }
+
+  public recordMatchFinished(gameId: GameId): void {
+    if (!isValidGameId(gameId)) return;
+    const prev = this.stats.byGame[gameId] ?? { started: 0, finished: 0 };
+    this.stats.byGame[gameId] = {
+      started: prev.started,
+      finished: prev.finished + 1,
+    };
+    this.schedulePersist();
+  }
+
+  public getPlatformStats(
+    token: string | null | undefined
+  ):
+    | { ok: true; stats: PlatformStatsDashboard }
+    | { ok: false; status: number; error: string } {
+    const session = this.verifyOwnerAdminToken(token);
+    if (!session) {
+      return { ok: false, status: 403, error: 'Master authorization required.' };
+    }
+    const now = Date.now();
+    this.stats.dailyTotals = pruneDailyTotalsMap(this.stats.dailyTotals, now);
+    const todayKey = formatUtcDateKey(now);
+    const totalToday = this.stats.dailyTotals[todayKey] ?? 0;
+
+    let totalLast7Days = 0;
+    for (let i = 0; i < 7; i++) {
+      const k = formatUtcDateKey(now - i * 86_400_000);
+      totalLast7Days += this.stats.dailyTotals[k] ?? 0;
+    }
+
+    const byGameCopy: Record<string, GameInsightStats> = {};
+    const allEntries: PlatformStatsTopGame[] = [];
+    const zeroFinishGames: PlatformStatsZeroFinishGame[] = [];
+
+    for (const [rawId, counts] of Object.entries(this.stats.byGame)) {
+      if (!isValidGameId(rawId)) continue;
+      const started = counts.started ?? 0;
+      const finished = counts.finished ?? 0;
+      byGameCopy[rawId] = { started, finished };
+      if (started > 0 || finished > 0) {
+        const completionRate = started > 0 ? Math.min(100, Math.round((finished / started) * 100)) : 0;
+        allEntries.push({ gameId: rawId, started, finished, completionRate });
+      }
+      if (started > 0 && finished === 0) {
+        zeroFinishGames.push({ gameId: rawId, started, finished: 0 });
+      }
+    }
+
+    allEntries.sort((a, b) => {
+      if (b.finished !== a.finished) return b.finished - a.finished;
+      if (b.started !== a.started) return b.started - a.started;
+      return a.gameId.localeCompare(b.gameId);
+    });
+    zeroFinishGames.sort((a, b) => b.started - a.started || a.gameId.localeCompare(b.gameId));
+
+    return {
+      ok: true,
+      stats: {
+        totalToday,
+        totalLast7Days,
+        dailyTotals: { ...this.stats.dailyTotals },
+        byGame: byGameCopy,
+        topGames: allEntries.slice(0, 10),
+        zeroFinishGames,
+      },
+    };
+  }
+
+  public async updateMaintenance(
+    token: string | null | undefined,
+    payload: { enabled?: unknown; messageEn?: unknown; messageZh?: unknown }
+  ): Promise<
+    | { ok: true; maintenance: MaintenanceConfig; config: PlatformConfig }
+    | { ok: false; status: number; error: string }
+  > {
+    const session = this.verifyOwnerAdminToken(token);
+    if (!session) {
+      return { ok: false, status: 403, error: 'Master authorization required.' };
+    }
+    if (payload.enabled !== undefined && typeof payload.enabled !== 'boolean') {
+      return { ok: false, status: 400, error: 'enabled must be a boolean.' };
+    }
+    if (payload.messageEn !== undefined && typeof payload.messageEn !== 'string') {
+      return { ok: false, status: 400, error: 'messageEn must be a string.' };
+    }
+    if (payload.messageZh !== undefined && typeof payload.messageZh !== 'string') {
+      return { ok: false, status: 400, error: 'messageZh must be a string.' };
+    }
+
+    const nextEnabled =
+      typeof payload.enabled === 'boolean' ? payload.enabled : this.maintenance.enabled;
+    const nextEn =
+      typeof payload.messageEn === 'string'
+        ? payload.messageEn.trim().slice(0, 200) || DEFAULT_MAINTENANCE_CONFIG.messageEn
+        : this.maintenance.messageEn;
+    const nextZh =
+      typeof payload.messageZh === 'string'
+        ? payload.messageZh.trim().slice(0, 200) || DEFAULT_MAINTENANCE_CONFIG.messageZh
+        : this.maintenance.messageZh;
+
+    const prevSnapshot = this.captureStateSnapshot();
+    const prevEnabled = this.maintenance.enabled;
+    this.maintenance = {
+      enabled: nextEnabled,
+      messageEn: nextEn,
+      messageZh: nextZh,
+    };
+
+    const auditKind: OwnerAuditKind = nextEnabled ? 'maintenance-on' : 'maintenance-off';
+    const detailEn = nextEnabled
+      ? prevEnabled
+        ? `Updated maintenance message: "${nextEn}"`
+        : `Enabled maintenance mode: "${nextEn}"`
+      : prevEnabled
+      ? 'Disabled maintenance mode — room creation resumed'
+      : 'Updated maintenance message while maintenance mode is off';
+    const detailZh = nextEnabled
+      ? prevEnabled
+        ? `更新了维护提示语：「${nextZh}」`
+        : `开启了维护模式：「${nextZh}」`
+      : prevEnabled
+      ? '关闭了维护模式——恢复正常开房'
+      : '更新了维护提示语（当前未开启维护模式）';
+
+    this.appendAudit(auditKind, detailEn, detailZh, 'none');
+
+    try {
+      await this.persistStateNow();
+    } catch (err) {
+      console.error('[HostAuth] Failed to persist maintenance update to Firestore:', err);
+      this.restoreStateSnapshot(prevSnapshot);
+      this.writeLocalBackupFile(this.buildStateRecord());
+      return {
+        ok: false,
+        status: 503,
+        error: 'Could not save maintenance setting to cloud storage. Please retry.',
+      };
+    }
+
+    return {
+      ok: true,
+      maintenance: this.getMaintenance(),
+      config: this.getPlatformConfig(),
     };
   }
 
@@ -1082,6 +1577,13 @@ export class HostAuthService {
       if (!parsed || !parsed.jti || !parsed.role || typeof parsed.exp !== 'number') return null;
       if (Date.now() > parsed.exp) return null;
       if (this.revokedTokens.has(parsed.jti)) return null;
+      if (
+        parsed.scope === 'owner-admin' &&
+        this.ownerSessionsRevokedBefore > 0 &&
+        parsed.iat < this.ownerSessionsRevokedBefore
+      ) {
+        return null;
+      }
       if (parsed.passId) {
         if (this.revokedPassIds.has(parsed.passId)) return null;
         const pass = this.guestPasses.get(parsed.passId);
@@ -1160,7 +1662,7 @@ export class HostAuthService {
   public verifyCode(
     rawCode: string,
     clientKey: string,
-    opts?: { requireMaster?: boolean }
+    opts?: { requireMaster?: boolean; userAgent?: string | null }
   ):
     | {
         ok: true;
@@ -1208,13 +1710,25 @@ export class HostAuthService {
       this.clearFailures(clientKey);
       const now = Date.now();
       const exp = now + SESSION_TTL_MS;
+      const jti = crypto.randomUUID();
       const token = this.signToken({
-        jti: crypto.randomUUID(),
+        jti,
         role: 'master',
         scope,
         iat: now,
         exp,
       });
+      if (scope === 'owner-admin') {
+        this.pruneExpiredOwnerSessions();
+        this.ownerSessions.set(jti, {
+          jti,
+          issuedAt: now,
+          expiresAt: exp,
+          scope: 'owner-admin',
+          userAgentSummary: summarizeUserAgent(opts?.userAgent),
+        });
+        this.schedulePersist();
+      }
       return { ok: true, token, role: 'master', scope, issuedAt: now, expiresAt: exp };
     }
 
@@ -1290,7 +1804,18 @@ export class HostAuthService {
     };
   }
 
-  public consumeRoomCreation(token?: string | null): { ok: true; session: HostSessionPayload } | { ok: false; error: string } {
+  public consumeRoomCreation(
+    token?: string | null
+  ):
+    | { ok: true; session: HostSessionPayload }
+    | { ok: false; code: 'MAINTENANCE_MODE' | 'HOST_AUTH_REQUIRED'; error: string } {
+    if (this.maintenance.enabled) {
+      return {
+        ok: false,
+        code: 'MAINTENANCE_MODE',
+        error: this.maintenance.messageEn || DEFAULT_MAINTENANCE_CONFIG.messageEn,
+      };
+    }
     if (this.publicAccessOpen) {
       const existingSession = this.verifyToken(token);
       const now = Date.now();
@@ -1308,12 +1833,17 @@ export class HostAuthService {
 
     const session = this.verifyToken(token);
     if (!session || session.scope === 'owner-admin' || session.iat < this.lastLockedAt) {
-      return { ok: false, error: 'Host unlock required. Enter Master PIN or a Guest Pass.' };
+      return {
+        ok: false,
+        code: 'HOST_AUTH_REQUIRED',
+        error: 'Host unlock required. Enter Master PIN or a Guest Pass.',
+      };
     }
     if (session.singleUse) {
       if (this.consumedSingleUseTokens.has(session.jti)) {
         return {
           ok: false,
+          code: 'HOST_AUTH_REQUIRED',
           error: 'Your 1-time Guest Pass already created a room. Ask the owner for a new pass.',
         };
       }
@@ -1326,7 +1856,129 @@ export class HostAuthService {
     const session = this.verifyToken(token);
     if (session) {
       this.revokedTokens.add(session.jti);
+      if (this.ownerSessions.delete(session.jti) || session.scope === 'owner-admin') {
+        this.schedulePersist();
+      }
     }
+  }
+
+  public listOwnerSessions(
+    token: string | null | undefined
+  ):
+    | { ok: true; sessions: OwnerSessionSummary[] }
+    | { ok: false; status: number; error: string } {
+    const session = this.verifyOwnerAdminToken(token);
+    if (!session) {
+      return { ok: false, status: 403, error: 'Master authorization required.' };
+    }
+    this.pruneExpiredOwnerSessions();
+    if (!this.ownerSessions.has(session.jti)) {
+      this.ownerSessions.set(session.jti, {
+        jti: session.jti,
+        issuedAt: session.iat,
+        expiresAt: session.exp,
+        scope: 'owner-admin',
+        userAgentSummary: 'Current session',
+      });
+    }
+    const sessions: OwnerSessionSummary[] = Array.from(this.ownerSessions.values())
+      .sort((a, b) => b.issuedAt - a.issuedAt)
+      .map((s) => ({
+        ...s,
+        isCurrent: s.jti === session.jti,
+      }));
+    return { ok: true, sessions };
+  }
+
+  public async revokeOwnerSession(
+    token: string | null | undefined,
+    targetJti: string
+  ): Promise<
+    { ok: true; revokedCurrent: boolean } | { ok: false; status: number; error: string }
+  > {
+    const session = this.verifyOwnerAdminToken(token);
+    if (!session) {
+      return { ok: false, status: 403, error: 'Master authorization required.' };
+    }
+    const cleanJti = typeof targetJti === 'string' ? targetJti.trim() : '';
+    if (!cleanJti || cleanJti.length > 128) {
+      return { ok: false, status: 400, error: 'Invalid session ID.' };
+    }
+    this.pruneExpiredOwnerSessions();
+    const target = this.ownerSessions.get(cleanJti);
+    if (!target) {
+      return { ok: false, status: 404, error: 'Owner session not found.' };
+    }
+
+    const prevSnapshot = this.captureStateSnapshot();
+    this.ownerSessions.delete(cleanJti);
+    this.revokedTokens.add(cleanJti);
+    const revokedCurrent = cleanJti === session.jti;
+    this.appendAudit(
+      'session-revoked',
+      `Revoked owner session (${target.userAgentSummary})`,
+      `撤销了管理员会话（${target.userAgentSummary}）`,
+      'none'
+    );
+
+    try {
+      await this.persistStateNow();
+    } catch (err) {
+      console.error('[HostAuth] Failed to persist owner session revocation to Firestore:', err);
+      this.restoreStateSnapshot(prevSnapshot);
+      this.writeLocalBackupFile(this.buildStateRecord());
+      return {
+        ok: false,
+        status: 503,
+        error: 'Could not save session revocation to cloud storage. Please retry.',
+      };
+    }
+
+    return { ok: true, revokedCurrent };
+  }
+
+  public async revokeAllOwnerSessions(
+    token: string | null | undefined
+  ): Promise<
+    { ok: true; revokedCount: number } | { ok: false; status: number; error: string }
+  > {
+    const session = this.verifyOwnerAdminToken(token);
+    if (!session) {
+      return { ok: false, status: 403, error: 'Master authorization required.' };
+    }
+
+    this.pruneExpiredOwnerSessions();
+    const prevSnapshot = this.captureStateSnapshot();
+    const allJtis = new Set<string>(this.ownerSessions.keys());
+    allJtis.add(session.jti);
+    for (const jti of allJtis) {
+      this.revokedTokens.add(jti);
+    }
+    this.ownerSessions.clear();
+    this.ownerSessionsRevokedBefore = Math.max(this.ownerSessionsRevokedBefore, Date.now());
+
+    const revokedCount = allJtis.size;
+    this.appendAudit(
+      'sessions-revoked-all',
+      `Signed out all owner sessions (${revokedCount} revoked)`,
+      `已从所有设备注销管理员会话（共撤销 ${revokedCount} 个）`,
+      'none'
+    );
+
+    try {
+      await this.persistStateNow();
+    } catch (err) {
+      console.error('[HostAuth] Failed to persist sign-out-everywhere to Firestore:', err);
+      this.restoreStateSnapshot(prevSnapshot);
+      this.writeLocalBackupFile(this.buildStateRecord());
+      return {
+        ok: false,
+        status: 503,
+        error: 'Could not save session revocation to cloud storage. Please retry.',
+      };
+    }
+
+    return { ok: true, revokedCount };
   }
 
   private generatePassCode(): string {
@@ -1489,8 +2141,12 @@ export class HostAuthService {
     if (this.consumedSingleUseTokens.size > 2000) {
       this.consumedSingleUseTokens.clear();
     }
-    if (this.revokedTokens.size > 2000) {
+    if (this.revokedTokens.size > MAX_PERSISTED_REVOKED_TOKENS * 2) {
+      const recent = Array.from(this.revokedTokens).slice(-MAX_PERSISTED_REVOKED_TOKENS);
       this.revokedTokens.clear();
+      for (const jti of recent) {
+        this.revokedTokens.add(jti);
+      }
     }
   }
 }
